@@ -4,18 +4,23 @@ import 'package:uuid/uuid.dart';
 /// Persistent SDK preference storage.
 class MeiroPreferences {
   /// Creates preference storage.
-  MeiroPreferences(this._sharedPreferences, {Uuid uuid = const Uuid()})
-      : _uuid = uuid;
+  MeiroPreferences(
+    this._sharedPreferences, {
+    Uuid uuid = const Uuid(),
+    String? profile,
+  })  : _uuid = uuid,
+        _profile = profile;
 
   final SharedPreferences _sharedPreferences;
   final Uuid _uuid;
+  final String? _profile;
 
   /// Loads SharedPreferences and returns SDK preference storage.
-  static Future<MeiroPreferences> create() async {
+  static Future<MeiroPreferences> create({String? profile}) async {
     final preferences = await SharedPreferences.getInstance();
     // Firebase background callbacks run in another isolate with its own cache.
     await preferences.reload();
-    return MeiroPreferences(preferences);
+    return MeiroPreferences(preferences, profile: profile);
   }
 
   /// Whether the foreground SDK has already established an identity.
@@ -48,14 +53,38 @@ class MeiroPreferences {
   }
 
   /// Firebase registration token.
-  String? get fcmToken => _sharedPreferences.getString(_fcmTokenKey);
+  String? get fcmToken {
+    final value = _sharedPreferences.getString(_fcmTokenKey);
+    return value == null || value.trim().isEmpty ? null : value;
+  }
 
-  set fcmToken(String? value) {
-    if (value == null) {
-      _sharedPreferences.remove(_fcmTokenKey);
-    } else {
-      _sharedPreferences.setString(_fcmTokenKey, value);
+  /// Whether the saved token identifies a Firebase installation.
+  bool get isFirebaseInstallationId =>
+      fcmToken != null &&
+      _sharedPreferences.getString(_firebaseInstallationIdKey) == fcmToken;
+
+  /// Saves only usable registrations and returns whether the value changed.
+  Future<bool> setPushRegistration(
+    String value, {
+    required bool installationId,
+  }) async {
+    if (value.trim().isEmpty ||
+        (fcmToken == value && isFirebaseInstallationId == installationId)) {
+      return false;
     }
+    if (installationId) {
+      await _sharedPreferences.setString(_firebaseInstallationIdKey, value);
+    } else {
+      await _sharedPreferences.remove(_firebaseInstallationIdKey);
+    }
+    await _sharedPreferences.setString(_fcmTokenKey, value);
+    return true;
+  }
+
+  /// Forgets the token and its registration type.
+  Future<void> clearFcmToken() async {
+    await _sharedPreferences.remove(_fcmTokenKey);
+    await _sharedPreferences.remove(_firebaseInstallationIdKey);
   }
 
   /// Whether this is the first launch after install.
@@ -70,8 +99,11 @@ class MeiroPreferences {
     await _sharedPreferences.setString(_userIdKey, _uuid.v4());
   }
 
-  static const _userIdKey = 'io.meiro.sdk.user_uuid';
+  String get _userIdKey => _profileKey('io.meiro.sdk.user_uuid');
+  String get _freshInstallKey => _profileKey('io.meiro.sdk.fresh_install');
+
+  String _profileKey(String key) => _profile == null ? key : '$key.$_profile';
   static const _fcmTokenKey = 'io.meiro.sdk.fcm_token';
-  static const _freshInstallKey = 'io.meiro.sdk.fresh_install';
+  static const _firebaseInstallationIdKey = 'io.meiro.sdk.fcm_installation_id';
   static const _enabledKey = 'io.meiro.sdk.enabled';
 }

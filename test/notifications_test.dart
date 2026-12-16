@@ -206,7 +206,7 @@ void main() {
     final foreground = await MeiroPreferences.create();
     await foreground.ensureIdentity();
     final userId = foreground.userId;
-    foreground.fcmToken = 'fcm-token';
+    await foreground.setPushRegistration('fcm-token', installationId: false);
     await foreground.setEnabled(false);
 
     final background = await MeiroPreferences.create();

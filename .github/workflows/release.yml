@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact shared Mobile SDK version (MAJOR.MINOR.PATCH).
+        required: true
+      expected_commit:
+        description: Full commit SHA from the release plan.
+        required: true
+      dry_run:
+        description: Test without tagging or publishing.
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate release version and commit
+        env:
+          REQUESTED: ${{ inputs.version }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $REQUESTED =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ $EXPECTED_COMMIT =~ ^[0-9a-f]{40}$ && $EXPECTED_COMMIT == "$GITHUB_SHA" ]]
+          grep -Fx "version: $REQUESTED" pubspec.yaml
+          if git show-ref --verify --quiet "refs/tags/$REQUESTED"; then
+            [[ $(git rev-list -n1 "$REQUESTED") == "$EXPECTED_COMMIT" ]]
+          else
+            latest=$(git tag --list | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+            if [[ -n $latest && $(printf '%s\n' "$latest" "$REQUESTED" | sort -V | tail -1) != "$REQUESTED" ]]; then
+              echo "Version must be newer than $latest"
+              exit 1
+            fi
+          fi
+          if [[ $DRY_RUN == true ]]; then exit 0; fi
+          [[ $GITHUB_REF == refs/heads/main ]]
+          if ! git show-ref --verify --quiet "refs/tags/$REQUESTED"; then
+            git -c user.name=MeiroBot -c user.email=hello@meiro.io tag -a "$REQUESTED" -m "Release $REQUESTED" "$EXPECTED_COMMIT"
+            git push origin "refs/tags/$REQUESTED"
+          fi
+          gh release view "$REQUESTED" >/dev/null 2>&1 ||
+            gh release create "$REQUESTED" --verify-tag --generate-notes --title "$REQUESTED"

@@ -183,18 +183,15 @@ class MeiroNotificationData {
     final payload = ((json['payload'] as Map?) ?? const {}).map<String, String>(
       (key, value) => MapEntry(key.toString(), value.toString()),
     );
-    return MeiroNotificationData.fromMap(
-      <String, dynamic>{
-        _messageIdKey: json[_messageIdKey],
-        _titleKey: json[_titleKey],
-        _bodyKey: json[_bodyKey],
-        _imageKey: json[_imageKey],
-        _actionKey: json[_actionKey],
-        _urlKey: json[_urlKey],
-        ...payload,
-      },
-      googleMessageId: json['google_message_id']?.toString() ?? '',
-    );
+    return MeiroNotificationData.fromMap(<String, dynamic>{
+      _messageIdKey: json[_messageIdKey],
+      _titleKey: json[_titleKey],
+      _bodyKey: json[_bodyKey],
+      _imageKey: json[_imageKey],
+      _actionKey: json[_actionKey],
+      _urlKey: json[_urlKey],
+      ...payload,
+    }, googleMessageId: json['google_message_id']?.toString() ?? '');
   }
 
   static const _messageIdKey = 'message_id';
@@ -232,13 +229,15 @@ class MeiroNotifications {
     FirebaseMessaging? firebaseMessaging,
     http.Client? httpClient,
     Future<void> Function(MeiroEventType, Map<String, Object?>)? eventTracker,
+    Future<void> Function(String)? tokenUpdated,
   })  : _configuration = configuration,
         _logger = logger,
         _localNotifications =
             localNotifications ?? FlutterLocalNotificationsPlugin(),
         _firebaseMessagingOverride = firebaseMessaging,
         _httpClient = httpClient ?? http.Client(),
-        _eventTracker = eventTracker ?? MeiroSdk.trackInternal;
+        _eventTracker = eventTracker ?? MeiroSdk.trackInternal,
+        _tokenUpdated = tokenUpdated ?? MeiroSdk.setFcmToken;
 
   final MeiroPushNotificationsConfiguration _configuration;
   final MeiroLogger _logger;
@@ -250,6 +249,7 @@ class MeiroNotifications {
   final http.Client _httpClient;
   final Future<void> Function(MeiroEventType, Map<String, Object?>)
       _eventTracker;
+  final Future<void> Function(String) _tokenUpdated;
   bool _background = false;
   String? _lastClickedGoogleMessageId;
 
@@ -290,7 +290,8 @@ class MeiroNotifications {
     final launch = await _localNotifications.getNotificationAppLaunchDetails();
     if (launch?.didNotificationLaunchApp ?? false) {
       await _trackLocalNotificationPayload(
-          launch?.notificationResponse?.payload);
+        launch?.notificationResponse?.payload,
+      );
     }
 
     _messageSubscription = FirebaseMessaging.onMessage.listen((message) {
@@ -298,19 +299,22 @@ class MeiroNotifications {
         unawaited(show(message));
       }
     });
-    _openedSubscription =
-        FirebaseMessaging.onMessageOpenedApp.listen((message) {
+    _openedSubscription = FirebaseMessaging.onMessageOpenedApp.listen((
+      message,
+    ) {
       if (isMeiroMessage(message)) {
         unawaited(trackClick(MeiroNotificationData.fromRemoteMessage(message)));
       }
     });
-    _tokenSubscription = _firebaseMessaging.onTokenRefresh.listen((token) {
-      unawaited(MeiroSdk.setFcmToken(token));
-    });
+    if (!_configuration.usesFirebaseInstallationId) {
+      _tokenSubscription = _firebaseMessaging.onTokenRefresh.listen((token) {
+        unawaited(_tokenUpdated(token));
+      });
 
-    final initialToken = await _firebaseMessaging.getToken();
-    if (initialToken != null) {
-      await MeiroSdk.setFcmToken(initialToken);
+      final initialToken = await _firebaseMessaging.getToken();
+      if (initialToken != null) {
+        await _tokenUpdated(initialToken);
+      }
     }
 
     final initialMessage = await _firebaseMessaging.getInitialMessage();
@@ -435,8 +439,10 @@ class MeiroNotifications {
       final extension =
           p.extension(uri.path).isEmpty ? '.jpg' : p.extension(uri.path);
       final file = File(
-        p.join(directory.path,
-            'meiro_push_${DateTime.now().microsecondsSinceEpoch}$extension'),
+        p.join(
+          directory.path,
+          'meiro_push_${DateTime.now().microsecondsSinceEpoch}$extension',
+        ),
       );
       await file.writeAsBytes(response.bodyBytes);
       return file.path;

@@ -17,27 +17,32 @@ class MeiroSyncManager {
     Connectivity? connectivity,
     Future<Database> Function()? databaseProvider,
     DateTime Function()? clock,
+    String? profile,
+    bool Function()? canSync,
   })  : _api = api,
         _logger = logger,
         _connectivity = connectivity ?? Connectivity(),
-        _databaseProvider = databaseProvider ?? _openDatabase,
-        _clock = clock ?? DateTime.now;
+        _databaseProvider = databaseProvider ?? (() => _openDatabase(profile)),
+        _clock = clock ?? DateTime.now,
+        _canSync = canSync ?? (() => true);
 
   final MeiroEventsApi _api;
   final MeiroLogger _logger;
   final Connectivity _connectivity;
   final Future<Database> Function() _databaseProvider;
   final DateTime Function() _clock;
+  final bool Function() _canSync;
 
   Database? _database;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
-  bool _syncRunning = false;
+  Future<void>? _activeSync;
 
   /// Initializes the sync manager.
   Future<void> init() async {
     _database = await _databaseProvider();
-    _connectivitySubscription =
-        _connectivity.onConnectivityChanged.listen((results) {
+    _connectivitySubscription = _connectivity.onConnectivityChanged.listen((
+      results,
+    ) {
       if (results.any((result) => result != ConnectivityResult.none)) {
         unawaited(sync());
       }
@@ -47,6 +52,7 @@ class MeiroSyncManager {
   /// Disposes subscriptions.
   Future<void> dispose() async {
     await _connectivitySubscription?.cancel();
+    await _activeSync;
     await _database?.close();
     _database = null;
   }
@@ -62,10 +68,13 @@ class MeiroSyncManager {
 
   /// Sends queued events and removes events older than 24 hours.
   Future<void> sync() async {
-    if (_syncRunning) {
-      return;
-    }
-    _syncRunning = true;
+    if (!_canSync()) return;
+    await (_activeSync ??= _sync().whenComplete(() {
+      _activeSync = null;
+    }));
+  }
+
+  Future<void> _sync() async {
     try {
       final database = await _requireDatabase();
       final oldestAllowed =
@@ -78,15 +87,23 @@ class MeiroSyncManager {
 
       final rows = await database.query(_tableName, orderBy: 'id ASC');
       for (final row in rows) {
+        if (!_canSync()) break;
         final id = row['id']! as int;
         final payload = jsonDecode(row['payload']! as String);
-        await _api.sendPayload((payload as Map).cast<String, Object?>());
+        final event = (payload as Map).cast<String, Object?>();
+        if (event['event_type'] == 'fcm_registration_token_registered') {
+          final firebase = event['firebase'];
+          final token = firebase is Map ? firebase['registration_token'] : null;
+          if (token is! String || token.trim().isEmpty) {
+            await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
+            continue;
+          }
+        }
+        await _api.sendPayload(event);
         await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
       }
     } catch (error, stackTrace) {
       _logger.log('Event sync failed', error, stackTrace);
-    } finally {
-      _syncRunning = false;
     }
   }
 
@@ -98,10 +115,13 @@ class MeiroSyncManager {
     return _database = await _databaseProvider();
   }
 
-  static Future<Database> _openDatabase() async {
+  static Future<Database> _openDatabase(String? profile) async {
     final databasePath = await getDatabasesPath();
     return openDatabase(
-      p.join(databasePath, 'meiro_events.db'),
+      p.join(
+        databasePath,
+        profile == null ? 'meiro_events.db' : 'meiro_events_$profile.db',
+      ),
       // Each Flutter engine owns its connection; background cleanup must not
       // close the foreground SDK's connection to the same durable queue.
       singleInstance: false,

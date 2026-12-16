@@ -7,13 +7,10 @@ import 'event.dart';
 /// HTTP client for the Meiro mobile event endpoint.
 class MeiroEventsApi {
   /// Creates an event API client.
-  MeiroEventsApi({
-    required Uri endpoint,
-    http.Client? client,
-  })
-    : _client = client ?? http.Client(),
-      _eventsUrl = _normalizeEndpoint(endpoint),
-      _pushEventsUrl = _derivePipesPushEventsEndpoint(endpoint);
+  MeiroEventsApi({required Uri endpoint, http.Client? client})
+      : _client = client ?? http.Client(),
+        _eventsUrl = _normalizeEndpoint(endpoint),
+        _pushEventsUrl = _derivePipesPushEventsEndpoint(endpoint);
 
   final http.Client _client;
   final Uri _eventsUrl;
@@ -27,6 +24,9 @@ class MeiroEventsApi {
 
   /// Event endpoint URL.
   Uri get eventsUrl => _eventsUrl;
+
+  /// Closes the HTTP client.
+  void close() => _client.close();
 
   /// Sends an event object.
   Future<void> sendEvent(MeiroEvent event) {
@@ -59,17 +59,26 @@ class MeiroEventsApi {
   }
 
   static Uri _normalizeEndpoint(Uri endpoint) {
+    final host = endpoint.host;
+    final loopback = host == 'localhost' ||
+        host == '::1' ||
+        RegExp(r'^127\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}$').hasMatch(host);
+    if (host.isEmpty ||
+        (endpoint.scheme != 'https' &&
+            !(endpoint.scheme == 'http' && loopback))) {
+      throw ArgumentError(
+        'The endpoint must use HTTPS except for local loopback testing.',
+      );
+    }
     return endpoint.replace(
-      pathSegments: endpoint.pathSegments
-          .where((segment) => segment.isNotEmpty)
-          .toList(),
+      pathSegments:
+          endpoint.pathSegments.where((segment) => segment.isNotEmpty).toList(),
     );
   }
 
   static Uri? _derivePipesPushEventsEndpoint(Uri endpoint) {
-    final pathSegments = endpoint.pathSegments
-        .where((segment) => segment.isNotEmpty)
-        .toList();
+    final pathSegments =
+        endpoint.pathSegments.where((segment) => segment.isNotEmpty).toList();
     final collectIndex = pathSegments.lastIndexOf('collect');
     if (collectIndex < 0 || collectIndex != pathSegments.length - 2) {
       return null;

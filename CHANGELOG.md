@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## Unreleased
 
+- Ignore blank Firebase push tokens and keep any valid token already saved.
+- Allow app integrations to supply a Firebase Installation ID for push registration.
+- Add named backend profiles with separate identities and offline queues.
+- Require HTTPS for event endpoints, with a loopback exception for local tests.
+
+## Unreleased
+
 ### Added
 
 - Pipes v2 in-app messaging for HTML, images, surveys, sticky banners, inline placements, and stories on Android and iOS.

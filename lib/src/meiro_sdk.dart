@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import 'audience.dart';
 import 'configuration.dart';
@@ -22,6 +24,12 @@ class MeiroSdk {
   const MeiroSdk._();
 
   static _MeiroSdkImpl? _impl;
+  static Map<String, MeiroConfiguration>? _profiles;
+  static String? _activeProfile;
+  static bool _switchingProfile = false;
+
+  /// ID of the selected backend when initialized with named profiles.
+  static String? get activeProfile => _activeProfile;
 
   /// Whether the SDK has been initialized.
   static bool get isInitialized => _impl != null;
@@ -55,8 +63,106 @@ class MeiroSdk {
         logger ?? MeiroConsoleLogger(enabled: configuration.debugMode);
     final impl = _MeiroSdkImpl(configuration, resolvedLogger);
     _impl = impl;
-    await impl.init();
+    try {
+      await impl.init();
+    } catch (_) {
+      _impl = null;
+      await impl.dispose();
+      rethrow;
+    }
   }
+
+  /// Initializes named backend profiles, each with its own identity and offline queue.
+  static Future<void> initProfiles({
+    required Map<String, MeiroConfiguration> profiles,
+    required String activeProfile,
+    MeiroLogger? logger,
+  }) async {
+    if (_impl != null || _switchingProfile) {
+      throw StateError('The SDK is already initialized or changing profiles.');
+    }
+    final configuration = profiles[activeProfile];
+    if (configuration == null || profiles.keys.any((id) => id.trim().isEmpty)) {
+      throw ArgumentError(
+        'Backend profiles need non-blank IDs and a known active profile.',
+      );
+    }
+    WidgetsFlutterBinding.ensureInitialized();
+    _switchingProfile = true;
+    try {
+      final resolvedLogger =
+          logger ?? MeiroConsoleLogger(enabled: configuration.debugMode);
+      _impl = await _startProfile(activeProfile, configuration, resolvedLogger);
+      _profiles = Map.unmodifiable(profiles);
+      _activeProfile = activeProfile;
+    } finally {
+      _switchingProfile = false;
+    }
+  }
+
+  /// Selects the backend for new events. Pending events stay in their original queue.
+  static Future<void> activateProfile(String id) async {
+    final current = _requireImpl();
+    final selected = _profiles?[id];
+    final previousId = _activeProfile;
+    if (selected == null || previousId == null) {
+      throw ArgumentError.value(id, 'id', 'Unknown backend profile.');
+    }
+    if (previousId == id) return;
+    _switchingProfile = true;
+    try {
+      await current.dispose();
+      try {
+        _impl = await _startProfile(id, selected, current.logger);
+        _activeProfile = id;
+      } catch (_) {
+        _impl = null;
+        _activeProfile = null;
+        _impl = await _startProfile(
+          previousId,
+          current.configuration,
+          current.logger,
+        );
+        _activeProfile = previousId;
+        rethrow;
+      }
+    } finally {
+      _switchingProfile = false;
+    }
+  }
+
+  static Future<_MeiroSdkImpl> _startProfile(
+    String id,
+    MeiroConfiguration configuration,
+    MeiroLogger logger,
+  ) async {
+    final impl = _MeiroSdkImpl(
+      configuration,
+      logger,
+      profile: _profileStorageKey(id, configuration),
+    );
+    try {
+      await impl.init();
+      return impl;
+    } catch (_) {
+      await impl.dispose();
+      rethrow;
+    }
+  }
+
+  static String _profileStorageKey(
+    String id,
+    MeiroConfiguration configuration,
+  ) =>
+      const Uuid().v5(
+        Namespace.url.value,
+        jsonEncode([
+          id,
+          configuration.endpoint.toString(),
+          configuration.appId,
+          configuration.firebaseProjectId,
+        ]),
+      );
 
   /// Enables or disables event tracking.
   static Future<void> setEnabled(bool enabled) =>
@@ -87,6 +193,13 @@ class MeiroSdk {
   static Future<void> setFcmToken(String token) =>
       _requireImpl().setFcmToken(token);
 
+  /// Sets the installation ID supplied by Firebase for FID-based registration.
+  static Future<void> setFirebaseInstallationId(String installationId) =>
+      _requireImpl().setFirebaseInstallationId(installationId);
+
+  /// Forgets the locally saved push token.
+  static Future<void> clearFcmToken() => _requireImpl().clearFcmToken();
+
   /// Displays and tracks a Meiro Firebase message.
   static Future<void> showRemoteMessage(RemoteMessage message) {
     return _requireImpl().showRemoteMessage(message);
@@ -100,6 +213,7 @@ class MeiroSdk {
   static Future<void> handleBackgroundMessage(
     RemoteMessage message, {
     required MeiroConfiguration configuration,
+    String? profileId,
     MeiroLogger? logger,
   }) async {
     if (!configuration.pushNotifications.pushEnabled ||
@@ -107,7 +221,9 @@ class MeiroSdk {
       return;
     }
     WidgetsFlutterBinding.ensureInitialized();
-    final preferences = await MeiroPreferences.create();
+    final profile =
+        profileId == null ? null : _profileStorageKey(profileId, configuration);
+    final preferences = await MeiroPreferences.create(profile: profile);
     if (!preferences.hasIdentity) {
       return;
     }
@@ -116,9 +232,15 @@ class MeiroSdk {
     final platformInfo = MeiroPlatformInfo();
     final sessionManager = MeiroSessionManager();
     final client = http.Client();
-    final api =
-        MeiroEventsApi(endpoint: configuration.endpoint, client: client);
-    final syncManager = MeiroSyncManager(api: api, logger: resolvedLogger);
+    final api = MeiroEventsApi(
+      endpoint: configuration.endpoint,
+      client: client,
+    );
+    final syncManager = MeiroSyncManager(
+      api: api,
+      logger: resolvedLogger,
+      profile: profile,
+    );
     final notifications = MeiroNotifications(
       configuration: configuration.pushNotifications,
       logger: resolvedLogger,
@@ -138,6 +260,7 @@ class MeiroSdk {
           firebase: MeiroFirebaseInfo(
             projectId: configuration.firebaseProjectId,
             token: preferences.fcmToken,
+            isInstallationId: preferences.isFirebaseInstallationId,
           ),
           user: MeiroUserInfo(
             userId: preferences.userId,
@@ -180,12 +303,20 @@ class MeiroSdk {
 
   /// Disposes resources. Intended for tests and controlled app shutdown.
   static Future<void> dispose() async {
+    if (_switchingProfile) {
+      throw StateError('A backend profile change is in progress.');
+    }
     final impl = _impl;
     _impl = null;
+    _profiles = null;
+    _activeProfile = null;
     await impl?.dispose();
   }
 
   static _MeiroSdkImpl _requireImpl() {
+    if (_switchingProfile) {
+      throw StateError('A backend profile change is in progress.');
+    }
     final impl = _impl;
     if (impl == null) {
       throw StateError('MeiroSdk.init must be called before using the SDK');
@@ -197,18 +328,21 @@ class MeiroSdk {
 }
 
 class _MeiroSdkImpl with WidgetsBindingObserver {
-  _MeiroSdkImpl(this.configuration, this.logger);
+  _MeiroSdkImpl(this.configuration, this.logger, {this.profile});
 
   final MeiroConfiguration configuration;
   final MeiroLogger logger;
+  final String? profile;
 
   late final MeiroPreferences _preferences;
   late final MeiroSessionManager _sessionManager;
   late final MeiroPlatformInfo _platformInfo;
-  late final MeiroEventsApi _api;
-  late final MeiroSyncManager _syncManager;
+  MeiroEventsApi? _api;
+  MeiroSyncManager? _syncManager;
+  final Set<Future<void>> _pendingEvents = {};
   late final MeiroAudience _audience;
-  late final MeiroNotifications _notifications;
+  MeiroNotifications? _notifications;
+  bool _disposed = false;
   MeiroInAppMessaging? _inAppMessaging;
 
   bool _enabled = true;
@@ -220,18 +354,28 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
   MeiroInAppMessaging? get inAppMessaging => _inAppMessaging;
 
   Future<void> init() async {
-    _preferences = await MeiroPreferences.create();
+    _preferences = await MeiroPreferences.create(profile: profile);
     await _preferences.ensureIdentity();
     _enabled = _preferences.enabled;
     _sessionManager = MeiroSessionManager();
     _platformInfo = MeiroPlatformInfo();
-    _api = MeiroEventsApi(endpoint: configuration.endpoint);
-    _syncManager = MeiroSyncManager(api: _api, logger: logger);
+    final api = MeiroEventsApi(endpoint: configuration.endpoint);
+    _api = api;
+    final syncManager = MeiroSyncManager(
+      api: api,
+      logger: logger,
+      profile: profile,
+      canSync: () => _enabled && !_disposed,
+    );
+    _syncManager = syncManager;
     _audience = MeiroAudienceImpl(userIdProvider: () => userId);
-    _notifications = MeiroNotifications(
+    final notifications = MeiroNotifications(
       configuration: configuration.pushNotifications,
       logger: logger,
+      eventTracker: trackEventInternal,
+      tokenUpdated: setFcmToken,
     );
+    _notifications = notifications;
 
     await _platformInfo.warm(configuration);
     if (configuration.inAppMessagingEnabled) {
@@ -247,16 +391,16 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
         sessionId: () => sessionId,
         emit: (type, properties, messageUserId, messageSessionId) =>
             trackEventInternal(
-                type,
-                properties,
-                MeiroUserInfo(
-                    userId: messageUserId, sessionId: messageSessionId)),
+          type,
+          properties,
+          MeiroUserInfo(userId: messageUserId, sessionId: messageSessionId),
+        ),
         logger: logger,
       );
       _inAppMessaging!.setEnabled(_enabled);
     }
-    await _syncManager.init();
-    await _syncManager.sync();
+    await syncManager.init();
+    if (_enabled) await syncManager.sync();
 
     if (configuration.automaticTrackingOptions.lifecycleEventsTracking ||
         configuration.inAppMessagingEnabled) {
@@ -266,18 +410,36 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
       }
     }
 
-    await _notifications.init();
+    final savedToken = _preferences.fcmToken;
+    await notifications.init();
+    if (profile != null &&
+        savedToken != null &&
+        _preferences.fcmToken == savedToken) {
+      await trackEventInternal(MeiroEventType.fcmTokenRegistered);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_inAppMessaging != null) unawaited(_inAppMessaging!.start());
     });
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
-    await _notifications.dispose();
+    await _notifications?.dispose();
     _inAppMessaging?.dispose();
     _inAppMessaging = null;
-    await _syncManager.dispose();
+    try {
+      await Future.wait(_pendingEvents.toList());
+    } catch (error, stackTrace) {
+      logger.log(
+        'An event could not be saved before shutdown',
+        error,
+        stackTrace,
+      );
+    } finally {
+      await _syncManager?.dispose();
+      _api?.close();
+    }
   }
 
   @override
@@ -292,7 +454,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
         if (configuration.automaticTrackingOptions.lifecycleEventsTracking) {
           unawaited(trackEventInternal(MeiroEventType.appForeground));
         }
-        unawaited(_syncManager.sync());
+        unawaited(performSync());
         if (_inAppMessaging != null) unawaited(_inAppMessaging!.foreground());
         break;
       case AppLifecycleState.inactive:
@@ -337,46 +499,73 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
   }
 
   Future<void> trackLinkClick(Uri url) {
-    return trackEventInternal(
-      MeiroEventType.linkClick,
-      <String, Object?>{'url': url.toString()},
-    );
+    return trackEventInternal(MeiroEventType.linkClick, <String, Object?>{
+      'url': url.toString(),
+    });
   }
 
-  Future<void> trackScreenView(
-    String name,
-    Map<String, Object?> properties,
-  ) {
+  Future<void> trackScreenView(String name, Map<String, Object?> properties) {
     _inAppMessaging?.trackScreen(name);
-    return trackEventInternal(
-      MeiroEventType.screenView,
-      <String, Object?>{...properties, 'name': name},
-    );
+    return trackEventInternal(MeiroEventType.screenView, <String, Object?>{
+      ...properties,
+      'name': name,
+    });
   }
 
-  Future<void> setFcmToken(String token) async {
-    final currentToken = _preferences.fcmToken;
-    _preferences.fcmToken = token;
-    if (currentToken != token && _enabled) {
+  Future<void> setFcmToken(String token) =>
+      _setPushRegistration(token, installationId: false);
+
+  Future<void> setFirebaseInstallationId(String installationId) {
+    if (installationId.trim().isEmpty) {
+      throw ArgumentError('The Firebase installation ID must not be blank.');
+    }
+    return _setPushRegistration(installationId, installationId: true);
+  }
+
+  Future<void> clearFcmToken() => _preferences.clearFcmToken();
+
+  Future<void> _setPushRegistration(
+    String value, {
+    required bool installationId,
+  }) async {
+    final changed = await _preferences.setPushRegistration(
+      value,
+      installationId: installationId,
+    );
+    if (changed && _enabled) {
       await trackEventInternal(MeiroEventType.fcmTokenRegistered);
     }
   }
 
   Future<void> showRemoteMessage(RemoteMessage message) {
-    return _notifications.show(message);
+    return _notifications!.show(message);
   }
 
-  Future<void> performSync() => _syncManager.sync();
+  Future<void> performSync() async {
+    if (_enabled && !_disposed) await _syncManager?.sync();
+  }
 
   Future<void> trackEventInternal(
     MeiroEventType type, [
     Map<String, Object?> properties = const <String, Object?>{},
     MeiroUserInfo? messageUserInfo,
-  ]) async {
-    if (!_enabled) {
-      return;
+  ]) {
+    if (_disposed ||
+        !_enabled ||
+        (type == MeiroEventType.fcmTokenRegistered &&
+            _preferences.fcmToken == null)) {
+      return Future.value();
     }
+    final pending = _sendEvent(type, properties, messageUserInfo);
+    _pendingEvents.add(pending);
+    return pending.whenComplete(() => _pendingEvents.remove(pending));
+  }
 
+  Future<void> _sendEvent(
+    MeiroEventType type,
+    Map<String, Object?> properties,
+    MeiroUserInfo? messageUserInfo,
+  ) async {
     final event = MeiroEvent(
       type: type,
       properties: properties,
@@ -387,18 +576,22 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
       firebase: MeiroFirebaseInfo(
         projectId: configuration.firebaseProjectId,
         token: _preferences.fcmToken,
+        isInstallationId: _preferences.isFirebaseInstallationId,
       ),
       user: messageUserInfo ??
           MeiroUserInfo(userId: userId, sessionId: sessionId),
     );
 
     try {
-      await _api.sendEvent(event);
+      await _api!.sendEvent(event);
       logger.log('Event ${type.id} sent');
     } catch (error, stackTrace) {
       logger.log(
-          'Event ${type.id} send failed; saving offline', error, stackTrace);
-      await _syncManager.savePayload(event.toPayload());
+        'Event ${type.id} send failed; saving offline',
+        error,
+        stackTrace,
+      );
+      await _syncManager!.savePayload(event.toPayload());
     } finally {
       _sessionManager.eventSent();
     }

@@ -6,6 +6,21 @@ import 'package:test/test.dart';
 
 void main() {
   group('MeiroEventsApi', () {
+    test('allows HTTPS and local HTTP endpoints only', () {
+      for (final host in ['localhost', '127.0.0.2', '[::1]']) {
+        final api = MeiroEventsApi(
+          endpoint: Uri.parse('http://$host/collect/test'),
+        );
+        api.close();
+      }
+      expect(
+        () => MeiroEventsApi(
+          endpoint: Uri.parse('http://example.com/collect/test'),
+        ),
+        throwsArgumentError,
+      );
+    });
+
     test('derives the Pipes push endpoint from the collection URL', () async {
       final requestedUrls = <Uri>[];
       final api = MeiroEventsApi(
@@ -37,9 +52,7 @@ void main() {
         }),
       );
 
-      await api.sendPayload({
-        'event_type': MeiroEventType.fcmMessageClick.id,
-      });
+      await api.sendPayload({'event_type': MeiroEventType.fcmMessageClick.id});
 
       expect(
         requestedUrl,

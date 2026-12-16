@@ -105,6 +105,7 @@ class MeiroPushNotificationsConfiguration {
   /// Creates push notification configuration.
   const MeiroPushNotificationsConfiguration({
     this.pushEnabled = true,
+    this.usesFirebaseInstallationId = false,
     this.accentColor,
     this.channelName = 'Meiro',
     this.channelDescription = 'Notifications',
@@ -114,6 +115,9 @@ class MeiroPushNotificationsConfiguration {
 
   /// Whether Meiro push handling is enabled.
   final bool pushEnabled;
+
+  /// Disables legacy token retrieval when the app supplies installation IDs.
+  final bool usesFirebaseInstallationId;
 
   /// Accent color for Android notifications.
   final Color? accentColor;
