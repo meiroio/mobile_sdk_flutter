@@ -93,10 +93,10 @@ class MeiroSdk {
     try {
       final resolvedLogger =
           logger ?? MeiroConsoleLogger(enabled: configuration.debugMode);
-      final preferences = await MeiroPreferences.create();
       for (final entry in profiles.entries) {
-        final delivery = _ProfileDelivery(entry.value, resolvedLogger,
-            _profileStorageKey(entry.key, entry.value), preferences);
+        final key = _profileStorageKey(entry.key, entry.value);
+        final delivery = _ProfileDelivery(entry.value, resolvedLogger, key,
+            await MeiroPreferences.create(profile: key));
         _profileDeliveries[entry.key] = delivery;
         await delivery.queue.init();
       }
@@ -260,6 +260,9 @@ class MeiroSdk {
       logger: resolvedLogger,
       httpClient: client,
       eventTracker: (type, properties) async {
+        if (profileId != null && message.data['meiro_profile'] != profileId) {
+          return;
+        }
         if (!preferences.enabled) {
           return;
         }
@@ -362,17 +365,21 @@ class MeiroSdk {
 }
 
 class _ProfileDelivery {
-  _ProfileDelivery(MeiroConfiguration configuration, MeiroLogger logger,
-      String profile, MeiroPreferences preferences)
+  _ProfileDelivery(
+      this.configuration, MeiroLogger logger, String profile, this.preferences)
       : api = MeiroEventsApi(endpoint: configuration.endpoint) {
     queue = MeiroSyncManager(
       api: api,
       logger: logger,
       profile: profile,
+      registrationStore: preferences,
       canSync: () => preferences.enabled,
     );
   }
 
+  final MeiroConfiguration configuration;
+  final MeiroPreferences preferences;
+  final session = MeiroSessionManager();
   final MeiroEventsApi api;
   late final MeiroSyncManager queue;
 
@@ -415,7 +422,8 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
   MeiroInAppMessaging? get inAppMessaging => _inAppMessaging;
 
   Future<void> init() async {
-    _preferences = await MeiroPreferences.create(profile: profile);
+    _preferences = profileDelivery?.preferences ??
+        await MeiroPreferences.create(profile: profile);
     await _preferences.ensureIdentity();
     _enabled = _preferences.enabled;
     _sessionManager = MeiroSessionManager();
@@ -590,7 +598,12 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     return _setPushRegistration(installationId, installationId: true);
   }
 
-  Future<void> clearFcmToken() => _preferences.clearFcmToken();
+  Future<void> clearFcmToken() async {
+    await _preferences.clearFcmToken();
+    for (final delivery in MeiroSdk._profileDeliveries.values) {
+      await delivery.preferences.forgetRegistration();
+    }
+  }
 
   Future<void> _setPushRegistration(
     String value, {
@@ -639,24 +652,49 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     Map<String, Object?> properties,
     MeiroUserInfo? messageUserInfo,
   ) async {
+    var target = profileDelivery;
+    if (target != null &&
+        (type == MeiroEventType.fcmMessageReceived ||
+            type == MeiroEventType.fcmMessageClick)) {
+      target = MeiroSdk._profileDeliveries[properties['meiro_profile']];
+      if (target == null ||
+          !target.configuration.pushNotifications.pushEnabled ||
+          !target.preferences.hasIdentity ||
+          !target.preferences.enabled) {
+        return;
+      }
+    }
+    final destination = target?.configuration ?? configuration;
+    final preferences = target?.preferences ?? _preferences;
+    final session =
+        target == profileDelivery ? _sessionManager : target!.session;
     final event = MeiroEvent(
       type: type,
       properties: properties,
       timestamp: DateTime.now(),
-      app: _platformInfo.appInfo(configuration),
+      app: _platformInfo.appInfo(destination),
       os: _platformInfo.osInfo(),
       device: _platformInfo.deviceInfo(),
       firebase: MeiroFirebaseInfo(
-        projectId: configuration.firebaseProjectId,
-        token: _preferences.fcmToken,
-        isInstallationId: _preferences.isFirebaseInstallationId,
+        projectId: destination.firebaseProjectId,
+        token: preferences.fcmToken,
+        isInstallationId: preferences.isFirebaseInstallationId,
       ),
       user: messageUserInfo ??
-          MeiroUserInfo(userId: userId, sessionId: sessionId),
+          MeiroUserInfo(
+              userId: preferences.userId, sessionId: session.getSessionId()),
     );
 
+    final queue = target?.queue ?? _syncManager!;
+    final payload = event.toPayload();
+    if (target != null && type == MeiroEventType.fcmTokenRegistered) {
+      if (preferences.hasRegistration(payload)) return;
+      await queue.savePayload(payload);
+      await queue.syncAfterInsert();
+      return;
+    }
     try {
-      await _api!.sendEvent(event);
+      await (target?.api ?? _api!).sendPayload(payload);
       logger.log('Event ${type.id} sent');
     } catch (error, stackTrace) {
       logger.log(
@@ -664,9 +702,9 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
         error,
         stackTrace,
       );
-      await _syncManager!.savePayload(event.toPayload());
+      await queue.savePayload(payload);
     } finally {
-      _sessionManager.eventSent();
+      session.eventSent();
     }
   }
 

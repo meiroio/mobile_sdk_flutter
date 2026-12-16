@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'configuration.dart';
 import 'events_api.dart';
+import 'preferences.dart';
 
 /// Offline queue and synchronization manager.
 class MeiroSyncManager {
@@ -14,6 +15,7 @@ class MeiroSyncManager {
   MeiroSyncManager({
     required MeiroEventsApi api,
     required MeiroLogger logger,
+    this.registrationStore,
     Connectivity? connectivity,
     Future<Database> Function()? databaseProvider,
     DateTime Function()? clock,
@@ -26,6 +28,8 @@ class MeiroSyncManager {
         _clock = clock ?? DateTime.now,
         _canSync = canSync ?? (() => true);
 
+  /// Stores successful registrations for named profiles.
+  final MeiroPreferences? registrationStore;
   final MeiroEventsApi _api;
   final MeiroLogger _logger;
   final Connectivity _connectivity;
@@ -68,6 +72,12 @@ class MeiroSyncManager {
     });
   }
 
+  /// A drain already in progress may have read its rows before the insert.
+  Future<void> syncAfterInsert() async {
+    await _activeSync;
+    await sync();
+  }
+
   /// Sends queued events and removes events older than 24 hours.
   Future<void> sync() async {
     if (_disposed || !_canSync()) return;
@@ -93,16 +103,23 @@ class MeiroSyncManager {
         final id = row['id']! as int;
         final payload = jsonDecode(row['payload']! as String);
         final event = (payload as Map).cast<String, Object?>();
-        if (event['event_type'] == 'fcm_registration_token_registered') {
+        final registration =
+            event['event_type'] == 'fcm_registration_token_registered';
+        if (registration) {
           final firebase = event['firebase'];
           final token = firebase is Map ? firebase['registration_token'] : null;
-          if (token is! String || token.trim().isEmpty) {
+          if (token is! String ||
+              token.trim().isEmpty ||
+              (registrationStore?.hasRegistration(event) ?? false)) {
             await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
             continue;
           }
         }
         try {
           await _api.sendPayload(event);
+          if (registration) {
+            await registrationStore?.acknowledgeRegistration(event);
+          }
         } on MeiroApiException catch (error) {
           if (error.retryable) rethrow;
           _logger.log('Queued event rejected with HTTP ${error.statusCode}');

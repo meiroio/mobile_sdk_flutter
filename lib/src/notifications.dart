@@ -156,6 +156,7 @@ class MeiroNotificationData {
       _imageKey: imageUrl ?? '',
       ...payload.map((key, value) {
         try {
+          if (key == 'meiro_profile') return MapEntry(key, value);
           return MapEntry(key, jsonDecode(value) as Object?);
         } catch (_) {
           return MapEntry(key, value);

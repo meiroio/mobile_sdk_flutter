@@ -31,14 +31,14 @@ jobs:
           fetch-depth: 0
       - name: Verify the shared release record
         env:
-          GH_TOKEN: ${{ secrets.SDK_RELEASE_PLAN_TOKEN }}
           REQUESTED: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            'repos/meiroio/mobile_sdk_android/contents/active-release.json?ref=sdk-release-plan' > "$RUNNER_TEMP/sdk-release-plan.json"
+          git show refs/remotes/origin/sdk-release-plan:active-release.json > "$RUNNER_TEMP/sdk-release-plan.json"
           jq -e --arg version "$REQUESTED" --arg commit "$GITHUB_SHA" --arg repository "${GITHUB_REPOSITORY#*/}" '
-            .version == $version and .commits[$repository] == $commit
+            .version == $version and .commits[$repository] == $commit and
+            (.commits | keys == ["mobile_sdk_android", "mobile_sdk_flutter", "mobile_sdk_ios", "mobile_sdk_react_native"]) and
+            (.commits | all(.[]; test("^[0-9a-f]{40}$")))
           ' "$RUNNER_TEMP/sdk-release-plan.json" > /dev/null || {
             echo "::error::This version and source commit do not match the shared Mobile SDK release record."
             exit 1
