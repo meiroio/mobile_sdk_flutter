@@ -322,7 +322,7 @@ flutter test
 
 ## Backend profiles
 
-Use MeiroSdk.initProfiles with a map of profile IDs to MeiroConfiguration objects and an activeProfile ID. Await MeiroSdk.activateProfile to switch. Each profile has its own identity and offline queue. A profile resumes its pending queue when selected again. Existing single-backend installs continue to use their existing queue through MeiroSdk.init.
+Use MeiroSdk.initProfiles with a map of profile IDs to MeiroConfiguration objects and an activeProfile ID. Await MeiroSdk.activateProfile to switch. Each profile has its own identity and offline queue. Pending events drain for both active and inactive profiles, only to the backend that created them. Existing single-backend installs continue to use their existing queue through MeiroSdk.init.
 
 If the app handles Firebase messages in a background isolate, pass the matching configuration and profileId to MeiroSdk.handleBackgroundMessage. Enable usesFirebaseInstallationId in the push configuration and call MeiroSdk.setFirebaseInstallationId when Firebase registers the app by installation ID, or use MeiroSdk.setFcmToken for a legacy FCM token. MeiroSdk.clearFcmToken forgets the local registration.
 

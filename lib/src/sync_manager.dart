@@ -36,6 +36,7 @@ class MeiroSyncManager {
   Database? _database;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   Future<void>? _activeSync;
+  bool _disposed = false;
 
   /// Initializes the sync manager.
   Future<void> init() async {
@@ -51,6 +52,7 @@ class MeiroSyncManager {
 
   /// Disposes subscriptions.
   Future<void> dispose() async {
+    _disposed = true;
     await _connectivitySubscription?.cancel();
     await _activeSync;
     await _database?.close();
@@ -68,7 +70,7 @@ class MeiroSyncManager {
 
   /// Sends queued events and removes events older than 24 hours.
   Future<void> sync() async {
-    if (!_canSync()) return;
+    if (_disposed || !_canSync()) return;
     await (_activeSync ??= _sync().whenComplete(() {
       _activeSync = null;
     }));
@@ -87,7 +89,7 @@ class MeiroSyncManager {
 
       final rows = await database.query(_tableName, orderBy: 'id ASC');
       for (final row in rows) {
-        if (!_canSync()) break;
+        if (_disposed || !_canSync()) break;
         final id = row['id']! as int;
         final payload = jsonDecode(row['payload']! as String);
         final event = (payload as Map).cast<String, Object?>();
@@ -99,7 +101,12 @@ class MeiroSyncManager {
             continue;
           }
         }
-        await _api.sendPayload(event);
+        try {
+          await _api.sendPayload(event);
+        } on MeiroApiException catch (error) {
+          if (error.retryable) rethrow;
+          _logger.log('Queued event rejected with HTTP ${error.statusCode}');
+        }
         await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
       }
     } catch (error, stackTrace) {

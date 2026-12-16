@@ -26,6 +26,7 @@ class MeiroSdk {
   static _MeiroSdkImpl? _impl;
   static Map<String, MeiroConfiguration>? _profiles;
   static String? _activeProfile;
+  static final _profileDeliveries = <String, _ProfileDelivery>{};
   static bool _switchingProfile = false;
 
   /// ID of the selected backend when initialized with named profiles.
@@ -55,7 +56,7 @@ class MeiroSdk {
     required MeiroConfiguration configuration,
     MeiroLogger? logger,
   }) async {
-    if (_impl != null) {
+    if (_impl != null || _switchingProfile) {
       throw StateError('MeiroSdk.init must be called only once');
     }
     WidgetsFlutterBinding.ensureInitialized();
@@ -92,9 +93,20 @@ class MeiroSdk {
     try {
       final resolvedLogger =
           logger ?? MeiroConsoleLogger(enabled: configuration.debugMode);
+      final preferences = await MeiroPreferences.create();
+      for (final entry in profiles.entries) {
+        final delivery = _ProfileDelivery(entry.value, resolvedLogger,
+            _profileStorageKey(entry.key, entry.value), preferences);
+        _profileDeliveries[entry.key] = delivery;
+        await delivery.queue.init();
+      }
       _impl = await _startProfile(activeProfile, configuration, resolvedLogger);
       _profiles = Map.unmodifiable(profiles);
       _activeProfile = activeProfile;
+      unawaited(_syncProfiles());
+    } catch (_) {
+      await _disposeProfileDeliveries();
+      rethrow;
     } finally {
       _switchingProfile = false;
     }
@@ -140,6 +152,8 @@ class MeiroSdk {
       configuration,
       logger,
       profile: _profileStorageKey(id, configuration),
+      profileDelivery: _profileDeliveries[id]!,
+      syncProfiles: _syncProfiles,
     );
     try {
       await impl.init();
@@ -301,16 +315,36 @@ class MeiroSdk {
   /// Performs queued event sync.
   static Future<void> performSync() => _requireImpl().performSync();
 
+  static Future<void> _syncProfiles() async {
+    await Future.wait(
+        _profileDeliveries.values.map((delivery) => delivery.queue.sync()));
+  }
+
+  static Future<void> _disposeProfileDeliveries() async {
+    final deliveries = _profileDeliveries.values.toList();
+    _profileDeliveries.clear();
+    await Future.wait(deliveries.map((delivery) => delivery.dispose()));
+  }
+
   /// Disposes resources. Intended for tests and controlled app shutdown.
   static Future<void> dispose() async {
     if (_switchingProfile) {
       throw StateError('A backend profile change is in progress.');
     }
+    _switchingProfile = true;
     final impl = _impl;
     _impl = null;
     _profiles = null;
     _activeProfile = null;
-    await impl?.dispose();
+    try {
+      try {
+        await impl?.dispose();
+      } finally {
+        await _disposeProfileDeliveries();
+      }
+    } finally {
+      _switchingProfile = false;
+    }
   }
 
   static _MeiroSdkImpl _requireImpl() {
@@ -327,12 +361,39 @@ class MeiroSdk {
   static const _backgroundRequestTimeout = Duration(seconds: 5);
 }
 
+class _ProfileDelivery {
+  _ProfileDelivery(MeiroConfiguration configuration, MeiroLogger logger,
+      String profile, MeiroPreferences preferences)
+      : api = MeiroEventsApi(endpoint: configuration.endpoint) {
+    queue = MeiroSyncManager(
+      api: api,
+      logger: logger,
+      profile: profile,
+      canSync: () => preferences.enabled,
+    );
+  }
+
+  final MeiroEventsApi api;
+  late final MeiroSyncManager queue;
+
+  Future<void> dispose() async {
+    try {
+      await queue.dispose();
+    } finally {
+      api.close();
+    }
+  }
+}
+
 class _MeiroSdkImpl with WidgetsBindingObserver {
-  _MeiroSdkImpl(this.configuration, this.logger, {this.profile});
+  _MeiroSdkImpl(this.configuration, this.logger,
+      {this.profile, this.profileDelivery, this.syncProfiles});
 
   final MeiroConfiguration configuration;
   final MeiroLogger logger;
   final String? profile;
+  final _ProfileDelivery? profileDelivery;
+  final Future<void> Function()? syncProfiles;
 
   late final MeiroPreferences _preferences;
   late final MeiroSessionManager _sessionManager;
@@ -359,14 +420,16 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     _enabled = _preferences.enabled;
     _sessionManager = MeiroSessionManager();
     _platformInfo = MeiroPlatformInfo();
-    final api = MeiroEventsApi(endpoint: configuration.endpoint);
+    final api = profileDelivery?.api ??
+        MeiroEventsApi(endpoint: configuration.endpoint);
     _api = api;
-    final syncManager = MeiroSyncManager(
-      api: api,
-      logger: logger,
-      profile: profile,
-      canSync: () => _enabled && !_disposed,
-    );
+    final syncManager = profileDelivery?.queue ??
+        MeiroSyncManager(
+          api: api,
+          logger: logger,
+          profile: profile,
+          canSync: () => _enabled && !_disposed,
+        );
     _syncManager = syncManager;
     _audience = MeiroAudienceImpl(userIdProvider: () => userId);
     final notifications = MeiroNotifications(
@@ -399,8 +462,10 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
       );
       _inAppMessaging!.setEnabled(_enabled);
     }
-    await syncManager.init();
-    if (_enabled) await syncManager.sync();
+    if (profileDelivery == null) {
+      await syncManager.init();
+      if (_enabled) await syncManager.sync();
+    }
 
     if (configuration.automaticTrackingOptions.lifecycleEventsTracking ||
         configuration.inAppMessagingEnabled) {
@@ -413,6 +478,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     final savedToken = _preferences.fcmToken;
     await notifications.init();
     if (profile != null &&
+        configuration.pushNotifications.pushEnabled &&
         savedToken != null &&
         _preferences.fcmToken == savedToken) {
       await trackEventInternal(MeiroEventType.fcmTokenRegistered);
@@ -437,8 +503,10 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
         stackTrace,
       );
     } finally {
-      await _syncManager?.dispose();
-      _api?.close();
+      if (profileDelivery == null) {
+        await _syncManager?.dispose();
+        _api?.close();
+      }
     }
   }
 
@@ -542,7 +610,12 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
   }
 
   Future<void> performSync() async {
-    if (_enabled && !_disposed) await _syncManager?.sync();
+    if (!_enabled || _disposed) return;
+    if (syncProfiles != null) {
+      await syncProfiles!();
+    } else {
+      await _syncManager?.sync();
+    }
   }
 
   Future<void> trackEventInternal(

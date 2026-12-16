@@ -35,11 +35,13 @@ class MeiroEventsApi {
 
   /// Sends a serialized payload map.
   Future<void> sendPayload(Map<String, Object?> payload) async {
-    final response = await _client.post(
-      _resolveEndpoint(payload),
-      headers: const {'content-type': 'application/json'},
-      body: jsonEncode(payload),
-    );
+    final response = await _client
+        .post(
+          _resolveEndpoint(payload),
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 10));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw MeiroApiException(
         'Request failed with status ${response.statusCode}',
@@ -108,6 +110,10 @@ class MeiroApiException implements Exception {
 
   /// HTTP status code.
   final int statusCode;
+
+  /// Whether this failure may succeed on a later delivery attempt.
+  bool get retryable =>
+      statusCode == 408 || statusCode == 429 || statusCode >= 500;
 
   /// Response body.
   final String body;
