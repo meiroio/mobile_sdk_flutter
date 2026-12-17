@@ -48,6 +48,14 @@ jobs:
         working-directory: example
         run: flutter build apk --debug
 
+      - name: Enable hardware acceleration
+        run: sudo setfacl -m u:"$USER":rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: bash testing/device.sh android
+
   example-ios:
     runs-on: macos-26
     steps:
@@ -65,3 +73,5 @@ jobs:
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")))')
           xcrun simctl bootstatus "$device" -b
           flutter test integration_test/renderer_test.dart -d "$device"
+          cd ..
+          bash testing/device.sh "$device"
