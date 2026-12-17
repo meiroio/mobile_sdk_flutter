@@ -329,3 +329,8 @@ For named profiles, include the owning profile ID as `meiro_profile` in the push
 If the app handles Firebase messages in a background isolate, pass the matching configuration and profileId to MeiroSdk.handleBackgroundMessage. Enable usesFirebaseInstallationId in the push configuration and call MeiroSdk.setFirebaseInstallationId when Firebase registers the app by installation ID, or use MeiroSdk.setFcmToken for a legacy FCM token. MeiroSdk.clearFcmToken clears the stored token and invalidates pending registrations. After resetting identity, supply the token or installation ID again to register the new identity.
 
 Event collection endpoints require HTTPS. Local loopback endpoints can use HTTP for testing.
+
+## Shared push tests
+
+Use the [shared acceptance checks](https://github.com/meiroio/mobile_sdk_android/blob/main/SHARED_RELEASE.md#acceptance-checks)
+for registration, token rotation, clearing, profile switching, identity reset and offline recovery.

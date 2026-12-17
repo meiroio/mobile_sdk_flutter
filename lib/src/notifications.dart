@@ -220,6 +220,12 @@ class MeiroNotificationData {
   };
 }
 
+/// Launch and tap state shared by the profiles of one SDK initialization.
+class MeiroNotificationSession {
+  bool _launchHandled = false;
+  String? _lastClickedGoogleMessageId;
+}
+
 /// Meiro push notification handling.
 class MeiroNotifications {
   /// Creates Meiro notification handling.
@@ -231,6 +237,7 @@ class MeiroNotifications {
     http.Client? httpClient,
     Future<void> Function(MeiroEventType, Map<String, Object?>)? eventTracker,
     Future<void> Function(String)? tokenUpdated,
+    MeiroNotificationSession? session,
   })  : _configuration = configuration,
         _logger = logger,
         _localNotifications =
@@ -238,7 +245,8 @@ class MeiroNotifications {
         _firebaseMessagingOverride = firebaseMessaging,
         _httpClient = httpClient ?? http.Client(),
         _eventTracker = eventTracker ?? MeiroSdk.trackInternal,
-        _tokenUpdated = tokenUpdated ?? MeiroSdk.setFcmToken;
+        _tokenUpdated = tokenUpdated ?? MeiroSdk.setFcmToken,
+        _session = session ?? MeiroNotificationSession();
 
   final MeiroPushNotificationsConfiguration _configuration;
   final MeiroLogger _logger;
@@ -251,8 +259,8 @@ class MeiroNotifications {
   final Future<void> Function(MeiroEventType, Map<String, Object?>)
       _eventTracker;
   final Future<void> Function(String) _tokenUpdated;
+  final MeiroNotificationSession _session;
   bool _background = false;
-  String? _lastClickedGoogleMessageId;
 
   StreamSubscription<RemoteMessage>? _messageSubscription;
   StreamSubscription<String>? _tokenSubscription;
@@ -288,11 +296,16 @@ class MeiroNotifications {
       return;
     }
 
-    final launch = await _localNotifications.getNotificationAppLaunchDetails();
-    if (launch?.didNotificationLaunchApp ?? false) {
-      await _trackLocalNotificationPayload(
-        launch?.notificationResponse?.payload,
-      );
+    final handleLaunch = !_session._launchHandled;
+    if (handleLaunch) {
+      final launch =
+          await _localNotifications.getNotificationAppLaunchDetails();
+      _session._launchHandled = true;
+      if (launch?.didNotificationLaunchApp ?? false) {
+        await _trackLocalNotificationPayload(
+          launch?.notificationResponse?.payload,
+        );
+      }
     }
 
     _messageSubscription = FirebaseMessaging.onMessage.listen((message) {
@@ -318,6 +331,7 @@ class MeiroNotifications {
       }
     }
 
+    if (!handleLaunch) return;
     final initialMessage = await _firebaseMessaging.getInitialMessage();
     if (initialMessage != null && isMeiroMessage(initialMessage)) {
       await trackClick(MeiroNotificationData.fromRemoteMessage(initialMessage));
@@ -353,8 +367,8 @@ class MeiroNotifications {
   /// Tracks a notification click and performs the configured action.
   Future<void> trackClick(MeiroNotificationData data) async {
     if (data.googleMessageId.isNotEmpty) {
-      if (_lastClickedGoogleMessageId == data.googleMessageId) return;
-      _lastClickedGoogleMessageId = data.googleMessageId;
+      if (_session._lastClickedGoogleMessageId == data.googleMessageId) return;
+      _session._lastClickedGoogleMessageId = data.googleMessageId;
     }
     await _eventTracker(
       MeiroEventType.fcmMessageClick,

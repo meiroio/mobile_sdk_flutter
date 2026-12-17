@@ -1,6 +1,10 @@
 import 'dart:convert';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_platform_interface/test.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:meiro_sdk/src/event.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,6 +46,162 @@ void main() {
           adIdTracking: false,
         ),
       );
+
+  group('push-enabled profile initialization', () {
+    const messaging = MethodChannel('plugins.flutter.io/firebase_messaging');
+    const local = MethodChannel('dexterous.com/flutter/local_notifications');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final profiles = {
+      for (final id in ['first', 'second'])
+        id: configuration(id).copyWith(
+          pushNotifications: const MeiroPushNotificationsConfiguration(),
+        ),
+    };
+    var launchReads = 0;
+    var initialMessageReads = 0;
+    String? token;
+
+    setUp(() async {
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      setupFirebaseCoreMocks();
+      await Firebase.initializeApp();
+      launchReads = initialMessageReads = 0;
+      token = 'saved';
+      SharedPreferences.setMockInitialValues(
+          {'io.meiro.sdk.fcm_token': 'saved'});
+      messenger.setMockMethodCallHandler(messaging, (call) async {
+        if (call.method == 'Messaging#getToken') return {'token': token};
+        if (call.method == 'Messaging#getInitialMessage') initialMessageReads++;
+        return null;
+      });
+      messenger.setMockMethodCallHandler(local, (call) async {
+        if (call.method == 'initialize') return true;
+        if (call.method != 'getNotificationAppLaunchDetails') return null;
+        launchReads++;
+        return {
+          'notificationLaunchedApp': true,
+          'notificationResponse': {
+            'notificationResponseType': 0,
+            'id': 1,
+            'payload': jsonEncode({
+              'message_id': 'launch',
+              'google_message_id': 'firebase-launch',
+              'action': 'app',
+              'payload': {'meiro_profile': 'first'},
+            }),
+          },
+        };
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(messaging, null);
+        messenger.setMockMethodCallHandler(local, null);
+      });
+    });
+
+    test('a rejected Firebase token is attempted once per activation',
+        () async {
+      final registrations = <String>[];
+      await http.runWithClient(() async {
+        await MeiroSdk.initProfiles(profiles: profiles, activeProfile: 'first');
+        await MeiroSdk.activateProfile('second');
+        expect(registrations, ['first.example.com', 'second.example.com']);
+      },
+          () => MockClient((request) async {
+                if (jsonDecode(request.body)['event_type'] ==
+                    MeiroEventType.fcmTokenRegistered.id) {
+                  registrations.add(request.url.host);
+                  return http.Response('', 400);
+                }
+                return http.Response('', 200);
+              }));
+    });
+
+    test(
+        'profile changes do not replay the launch tap and cached tokens still register',
+        () async {
+      token = null;
+      final clicks = <String>[];
+      final registrations = <String>[];
+      await http.runWithClient(() async {
+        await MeiroSdk.initProfiles(profiles: profiles, activeProfile: 'first');
+        await MeiroSdk.activateProfile('second');
+        await MeiroSdk.activateProfile('first');
+        expect(clicks, ['first.example.com']);
+        expect(launchReads, 1);
+        expect(initialMessageReads, 1);
+        expect(registrations, ['first.example.com', 'second.example.com']);
+      },
+          () => MockClient((request) async {
+                final type = jsonDecode(request.body)['event_type'];
+                if (type == MeiroEventType.fcmMessageClick.id) {
+                  clicks.add(request.url.host);
+                }
+                if (type == MeiroEventType.fcmTokenRegistered.id) {
+                  registrations.add(request.url.host);
+                }
+                return http.Response('', 200);
+              }));
+    });
+  });
+
+  test(
+      'background receipts require the owning profile, its identity and consent',
+      () async {
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    const local = MethodChannel('dexterous.com/flutter/local_notifications');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(local, (call) async => true);
+    addTearDown(() => messenger.setMockMethodCallHandler(local, null));
+    final owner = configuration('first').copyWith(
+      pushNotifications: const MeiroPushNotificationsConfiguration(),
+    );
+    final key = const Uuid().v5(
+        Namespace.url.value,
+        jsonEncode([
+          'first',
+          owner.endpoint.toString(),
+          owner.appId,
+          owner.firebaseProjectId,
+        ]));
+    final reports = <Map<String, dynamic>>[];
+    final hosts = <String>[];
+    Future<void> receive(String? profile) => MeiroSdk.handleBackgroundMessage(
+        RemoteMessage(
+          notification: const RemoteNotification(title: 'Update'),
+          data: {
+            'is_meiro_message': 'true',
+            'message_id': 'background',
+            if (profile != null) 'meiro_profile': profile,
+          },
+        ),
+        configuration: owner,
+        profileId: 'first');
+    await http.runWithClient(() async {
+      await receive('first');
+      expect(reports, isEmpty);
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString('io.meiro.sdk.user_uuid.$key', 'owner');
+      await preferences.setBool('io.meiro.sdk.enabled', false);
+      await receive('first');
+      await preferences.setBool('io.meiro.sdk.enabled', true);
+      await receive(null);
+      await receive('second');
+      expect(reports, isEmpty);
+      await receive('first');
+      expect(hosts, ['first.example.com']);
+      expect(reports.single['user_id'], 'owner');
+      expect(
+          reports.single['event_type'], MeiroEventType.fcmMessageReceived.id);
+      expect(MeiroSdk.isInitialized, isFalse);
+    },
+        () => MockClient((request) async {
+              hosts.add(request.url.host);
+              reports.add(jsonDecode(request.body) as Map<String, dynamic>);
+              return http.Response('', 200);
+            }));
+  });
 
   test('an inactive profile drains its own queue past a rejected event',
       () async {
@@ -183,6 +343,7 @@ void main() {
         '$mode discards cleared registrations after restart and delivers other events',
         () async {
       final delivered = <String>[];
+      final metadata = <Map>[];
       var offline = true;
       await http.runWithClient(() async {
         await initialize();
@@ -194,12 +355,76 @@ void main() {
         offline = false;
         await initialize();
         expect(delivered, [MeiroEventType.custom.id]);
+        expect(metadata.single, isNot(contains('registration_token')));
+        expect(metadata.single, isNot(contains('registration_type')));
         await MeiroSdk.setFcmToken('old');
         expect(delivered.last, MeiroEventType.fcmTokenRegistered.id);
       },
           () => MockClient((request) async {
                 if (offline) return http.Response('', 503);
-                delivered.add(jsonDecode(request.body)['event_type'] as String);
+                final event = jsonDecode(request.body) as Map<String, dynamic>;
+                delivered.add(event['event_type'] as String);
+                if (event['event_type'] == MeiroEventType.custom.id) {
+                  metadata.add(event['firebase'] as Map);
+                }
+                return http.Response('', 200);
+              }));
+    });
+
+    test('$mode sends one rejected registration per offline batch', () async {
+      final requests = <String>[];
+      var offline = true;
+      await http.runWithClient(() async {
+        await initialize();
+        await MeiroSdk.setFcmToken('token');
+        await MeiroSdk.setFcmToken('token');
+        await MeiroSdk.trackCustomEvent({'name': 'kept'});
+        offline = false;
+        await MeiroSdk.performSync();
+        await MeiroSdk.performSync();
+        expect(requests,
+            [MeiroEventType.fcmTokenRegistered.id, MeiroEventType.custom.id]);
+        // A later explicit registration must still be allowed.
+        await MeiroSdk.setFcmToken('token');
+        expect(requests.length, 3);
+      },
+          () => MockClient((request) async {
+                if (offline) return http.Response('', 503);
+                final event = jsonDecode(request.body) as Map<String, dynamic>;
+                requests.add(event['event_type'] as String);
+                return http.Response(
+                    '', requests.last == MeiroEventType.custom.id ? 200 : 400);
+              }));
+    });
+
+    test('$mode removes stale FID metadata and keeps the current token',
+        () async {
+      final received = <Map<String, dynamic>>[];
+      var offline = true;
+      await http.runWithClient(() async {
+        await initialize();
+        await MeiroSdk.setFirebaseInstallationId('old-fid');
+        await MeiroSdk.trackCustomEvent({'name': 'before'});
+        await MeiroSdk.setFcmToken('current');
+        await MeiroSdk.trackCustomEvent({'name': 'after'});
+        offline = false;
+        await MeiroSdk.performSync();
+        expect(received.length, 3);
+        expect(received.first['event_data']['name'], 'before');
+        expect(
+            received.first['firebase'], isNot(contains('registration_token')));
+        expect(
+            received.first['firebase'], isNot(contains('registration_type')));
+        expect(received[1]['event_type'], MeiroEventType.fcmTokenRegistered.id);
+        expect(received.last['event_data']['name'], 'after');
+        for (final event in received.skip(1)) {
+          expect(event['firebase']['registration_token'], 'current');
+          expect(event['firebase'], isNot(contains('registration_type')));
+        }
+      },
+          () => MockClient((request) async {
+                if (offline) return http.Response('', 503);
+                received.add(jsonDecode(request.body) as Map<String, dynamic>);
                 return http.Response('', 200);
               }));
     });

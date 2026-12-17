@@ -89,7 +89,8 @@ class MeiroPreferences {
     await _sharedPreferences.remove(_firebaseInstallationIdKey);
   }
 
-  String _registrationKey(Map<String, Object?> event) {
+  /// Identifies a registration within this backend queue.
+  String registrationKey(Map<String, Object?> event) {
     final firebase = event['firebase'] as Map;
     return _uuid.v5(
         Namespace.url.value,
@@ -115,13 +116,13 @@ class MeiroPreferences {
   /// Acknowledgements are scoped to this backend and survive restarts.
   bool hasRegistration(Map<String, Object?> event) =>
       _sharedPreferences.getString(_profileKey('io.meiro.sdk.registration')) ==
-      _registrationKey(event);
+      registrationKey(event);
 
   /// Records a successful delivery for the current profile.
   Future<void> acknowledgeRegistration(Map<String, Object?> event) async {
     if (!isCurrentRegistration(event)) return;
     await _sharedPreferences.setString(
-        _profileKey('io.meiro.sdk.registration'), _registrationKey(event));
+        _profileKey('io.meiro.sdk.registration'), registrationKey(event));
   }
 
   /// Allows a cleared token to register again.

@@ -38,6 +38,8 @@ flutter:
     - assets/in_app_runtime.js
 
 dev_dependencies:
+  firebase_core: ^3.15.2
+  firebase_core_platform_interface: ^6.0.3
   flutter_lints: ^5.0.0
   flutter_test:
     sdk: flutter

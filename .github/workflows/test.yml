@@ -20,7 +20,16 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos
       - name: Test
-        run: flutter test
+        run: flutter test --coverage
+      - name: Record Flutter line coverage
+        run: |
+          awk -F '[:,]' '/^DA:/ { total++; if ($3 > 0) covered++ }
+            END { if (!total) exit 1; printf "Flutter coverage %d/%d lines (%.1f%%)\n", covered, total, 100*covered/total }' coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
 
   example-android:
     runs-on: ubuntu-latest

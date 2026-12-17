@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## Unreleased
 
+- Avoid duplicate push registrations during startup and prevent profile switches from replaying notification taps.
+- Remove obsolete push tokens from offline events and send duplicate pending registrations only once per sync.
 - Skip obsolete queued registrations and allow the same Firebase token or installation ID to register a new identity.
 - Ignore blank Firebase push tokens and keep any valid token already saved.
 - Allow app integrations to supply a Firebase Installation ID for push registration.

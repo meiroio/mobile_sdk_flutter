@@ -93,10 +93,11 @@ class MeiroSdk {
     try {
       final resolvedLogger =
           logger ?? MeiroConsoleLogger(enabled: configuration.debugMode);
+      final notificationSession = MeiroNotificationSession();
       for (final entry in profiles.entries) {
         final key = _profileStorageKey(entry.key, entry.value);
         final delivery = _ProfileDelivery(entry.value, resolvedLogger, key,
-            await MeiroPreferences.create(profile: key));
+            await MeiroPreferences.create(profile: key), notificationSession);
         _profileDeliveries[entry.key] = delivery;
         await delivery.queue.init();
       }
@@ -366,8 +367,8 @@ class MeiroSdk {
 }
 
 class _ProfileDelivery {
-  _ProfileDelivery(
-      this.configuration, MeiroLogger logger, String profile, this.preferences)
+  _ProfileDelivery(this.configuration, MeiroLogger logger, String profile,
+      this.preferences, this.notificationSession)
       : api = MeiroEventsApi(endpoint: configuration.endpoint) {
     queue = MeiroSyncManager(
       api: api,
@@ -380,6 +381,7 @@ class _ProfileDelivery {
 
   final MeiroConfiguration configuration;
   final MeiroPreferences preferences;
+  final MeiroNotificationSession notificationSession;
   final session = MeiroSessionManager();
   final MeiroEventsApi api;
   late final MeiroSyncManager queue;
@@ -442,11 +444,16 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
         );
     _syncManager = syncManager;
     _audience = MeiroAudienceImpl(userIdProvider: () => userId);
+    var receivedToken = false;
     final notifications = MeiroNotifications(
       configuration: configuration.pushNotifications,
       logger: logger,
+      session: profileDelivery?.notificationSession,
       eventTracker: trackEventInternal,
-      tokenUpdated: setFcmToken,
+      tokenUpdated: (token) {
+        if (token.trim().isNotEmpty) receivedToken = true;
+        return setFcmToken(token);
+      },
     );
     _notifications = notifications;
 
@@ -485,12 +492,12 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
       }
     }
 
-    final savedToken = _preferences.fcmToken;
     await notifications.init();
+    // Only fall back to the cached registration if Firebase supplied none.
     if (profile != null &&
         configuration.pushNotifications.pushEnabled &&
-        savedToken != null &&
-        _preferences.fcmToken == savedToken) {
+        !receivedToken &&
+        _preferences.fcmToken != null) {
       await trackEventInternal(MeiroEventType.fcmTokenRegistered);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {

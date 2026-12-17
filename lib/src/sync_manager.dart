@@ -98,6 +98,9 @@ class MeiroSyncManager {
       );
 
       final rows = await database.query(_tableName, orderBy: 'id ASC');
+      // A permanent rejection must also consume duplicates in this batch.
+      // Retryable failures stop the drain and leave the registration pending.
+      final attempted = <String>{};
       for (final row in rows) {
         if (_disposed || !_canSync()) break;
         final id = row['id']! as int;
@@ -107,9 +110,17 @@ class MeiroSyncManager {
             event['event_type'] == 'fcm_registration_token_registered';
         if (registration) {
           if (!registrationStore.isCurrentRegistration(event) ||
-              registrationStore.hasRegistration(event)) {
+              registrationStore.hasRegistration(event) ||
+              !attempted.add(registrationStore.registrationKey(event))) {
             await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
             continue;
+          }
+        } else if (!registrationStore.isCurrentRegistration(event)) {
+          // Keep the original event and project without replaying stale credentials.
+          final firebase = event['firebase'];
+          if (firebase is Map) {
+            firebase.remove('registration_token');
+            firebase.remove('registration_type');
           }
         }
         try {
