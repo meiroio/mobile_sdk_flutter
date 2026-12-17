@@ -99,6 +99,37 @@ void main() {
       });
     });
 
+    for (final rotated in [false, true]) {
+      test('single backend resolves Firebase before restart delivery (rotated: $rotated)',
+          () async {
+        var offline = true;
+        final attempts = <String>[];
+        await http.runWithClient(() async {
+          await MeiroSdk.init(configuration: profiles['first']!);
+          expect(attempts, ['saved']);
+          await MeiroSdk.dispose();
+          attempts.clear();
+          offline = false;
+          if (rotated) token = 'replacement';
+          await MeiroSdk.init(configuration: profiles['first']!);
+          expect(attempts, [token]);
+          if (!rotated) {
+            await MeiroSdk.setFcmToken('saved');
+            expect(attempts, ['saved', 'saved']);
+          }
+        },
+            () => MockClient((request) async {
+                  final body = jsonDecode(request.body);
+                  if (body['event_type'] != MeiroEventType.fcmTokenRegistered.id) {
+                    return http.Response('', 200);
+                  }
+                  attempts.add(body['firebase']['registration_token'] as String);
+                  if (offline) return http.Response('', 503);
+                  return http.Response('', rotated ? 200 : 400);
+                }));
+      });
+    }
+
     test('a rejected Firebase token is attempted once per activation',
         () async {
       final registrations = <String>[];

@@ -102,9 +102,15 @@ class MeiroSdk {
         await delivery.queue.init();
       }
       _impl = await _startProfile(activeProfile, configuration, resolvedLogger);
+      for (final delivery in _profileDeliveries.values) {
+        delivery.queue.startDelivery();
+      }
       _profiles = Map.unmodifiable(profiles);
       _activeProfile = activeProfile;
-      unawaited(_syncProfiles());
+      for (final entry in _profileDeliveries.entries) {
+        if (entry.key != activeProfile) unawaited(entry.value.queue.sync());
+      }
+      await _profileDeliveries[activeProfile]!.queue.sync();
     } catch (_) {
       await _disposeProfileDeliveries();
       rethrow;
@@ -481,7 +487,6 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     }
     if (profileDelivery == null) {
       await syncManager.init();
-      if (_enabled) await syncManager.sync();
     }
 
     if (configuration.automaticTrackingOptions.lifecycleEventsTracking ||
@@ -499,6 +504,10 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
         !receivedToken &&
         _preferences.fcmToken != null) {
       await trackEventInternal(MeiroEventType.fcmTokenRegistered);
+    }
+    if (profileDelivery == null) {
+      syncManager.startDelivery();
+      await syncManager.sync();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_inAppMessaging != null) unawaited(_inAppMessaging!.start());

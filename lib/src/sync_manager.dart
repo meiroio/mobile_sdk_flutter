@@ -42,9 +42,13 @@ class MeiroSyncManager {
   Future<void>? _activeSync;
   bool _disposed = false;
 
-  /// Initializes the sync manager.
+  /// Opens storage before Firebase resolves the current registration.
   Future<void> init() async {
     _database = await _databaseProvider();
+  }
+
+  /// Allow delivery only after the startup token and pending rows can be checked together.
+  void startDelivery() {
     _connectivitySubscription = _connectivity.onConnectivityChanged.listen((
       results,
     ) {
@@ -80,7 +84,7 @@ class MeiroSyncManager {
 
   /// Sends queued events and removes events older than 24 hours.
   Future<void> sync() async {
-    if (_disposed || !_canSync()) return;
+    if (_connectivitySubscription == null || _disposed || !_canSync()) return;
     await (_activeSync ??= _sync().whenComplete(() {
       _activeSync = null;
     }));
