@@ -5,6 +5,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/test.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:meiro_sdk/src/event.dart';
 import 'package:meiro_sdk/src/events_api.dart';
@@ -224,6 +225,7 @@ void main() {
           owner.firebaseProjectId,
         ]));
     final reports = <Map<String, dynamic>>[];
+    var status = 200;
     final hosts = <String>[];
     Future<void> receive(String? profile) => MeiroSdk.handleBackgroundMessage(
         RemoteMessage(
@@ -256,11 +258,35 @@ void main() {
       expect(
           reports.single['event_type'], MeiroEventType.fcmMessageReceived.id);
       expect(MeiroSdk.isInitialized, isFalse);
+      status = 400;
+      await receive('first');
+      status = 503;
+      await receive('first');
+      expect(reports, hasLength(3));
+      status = 200;
+      final api = MeiroEventsApi(endpoint: owner.endpoint);
+      final queue = MeiroSyncManager(
+        api: api,
+        logger: const MeiroConsoleLogger(enabled: false),
+        registrationStore: await MeiroPreferences.create(profile: key),
+        profile: key,
+      );
+      try {
+        await queue.init();
+        queue.startDelivery();
+        expect(await queue.queueStatus(), (pending: 1, rejected: 1, expired: 0));
+        await queue.sync(manual: true);
+        expect(reports, hasLength(4));
+        expect(await queue.queueStatus(), (pending: 0, rejected: 1, expired: 0));
+      } finally {
+        await queue.dispose();
+        api.close();
+      }
     },
         () => MockClient((request) async {
               hosts.add(request.url.host);
               reports.add(jsonDecode(request.body) as Map<String, dynamic>);
-              return http.Response('', 200);
+              return http.Response('', status);
             }));
   });
 
@@ -309,6 +335,56 @@ void main() {
       await queue.dispose();
       api.close();
     }
+  });
+
+  test('advertising ID lookup waits for consent and respects authorization options', () async {
+    const channel = MethodChannel('advertising_id');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.arguments);
+      return 'test-id';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await MeiroSdk.init(configuration: configuration('first').copyWith(
+      initiallyEnabled: false,
+      automaticTrackingOptions: const MeiroAutomaticTrackingOptions(
+        lifecycleEventsTracking: false, requestTrackingAuthorization: false),
+    ));
+    expect(calls, isEmpty);
+    await MeiroSdk.setEnabled(true);
+    await MeiroSdk.setEnabled(true);
+    expect(calls, [false]);
+  });
+
+  test('navigation tracks push, replacement and the screen revealed by pop', () async {
+    final screens = StreamController<String>();
+    addTearDown(screens.close);
+    final events = StreamIterator(screens.stream);
+    addTearDown(events.cancel);
+    final observer = MeiroNavigatorObserver();
+    Route<void> route(String name) => PageRouteBuilder<void>(
+        settings: RouteSettings(name: name),
+        pageBuilder: (_, __, ___) => const SizedBox());
+    final home = route('home');
+    final detail = route('detail');
+    Future<void> check(String name) async {
+      expect(await events.moveNext().timeout(const Duration(seconds: 5)), isTrue);
+      expect(events.current, name);
+    }
+    await http.runWithClient(() async {
+      await MeiroSdk.init(configuration: configuration('first'));
+      observer.didPush(home, null);
+      await check('home');
+      observer.didReplace(newRoute: detail);
+      await check('detail');
+      observer.didPop(detail, home);
+      await check('home');
+      await MeiroSdk.performSync();
+    }, () => MockClient((request) async {
+      screens.add(jsonDecode(request.body)['event_data']['name'] as String);
+      return http.Response('', 200);
+    }));
   });
 
   test('startup consent blocks automatic tracking and forwarding', () async {
@@ -722,7 +798,7 @@ class _MemorySqlite {
       case 'insert':
         final id = ++_nextRowId;
         final values = arguments!['arguments']! as List;
-        _connections[arguments['id']]!.add([id, ...values, 'pending']);
+        _connections[arguments['id']]!.add([id, ...values, if (values.length == 2) 'pending']);
         return id;
       case 'update':
         final rows = _connections[arguments!['id']]!;

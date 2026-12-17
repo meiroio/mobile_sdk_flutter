@@ -14,6 +14,8 @@ dependencies:
     path: ..
 
 dev_dependencies:
+  sqflite: ^2.4.1
+  shared_preferences: ^2.5.2
   webview_flutter: ^4.13.0
   flutter_lints: ^5.0.0
   flutter_test:

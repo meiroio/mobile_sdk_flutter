@@ -358,15 +358,18 @@ class MeiroSdk {
           await api.sendEvent(event).timeout(_backgroundRequestTimeout);
           resolvedLogger.log('Background event ${type.id} sent');
         } catch (error, stackTrace) {
+          if (error is MeiroApiException && !error.retryable) {
+            await syncManager.recordRejection();
+            resolvedLogger.log('Background event rejected with HTTP ${error.statusCode}');
+            return;
+          }
           resolvedLogger.log(
             'Background event ${type.id} send failed; saving offline',
             error,
             stackTrace,
           );
           await syncManager.savePayload(event.toPayload());
-          if (error is! MeiroApiException || error.retryable) {
-            await syncManager.deferDelivery(error);
-          }
+          await syncManager.deferDelivery(error);
         }
       },
     );
@@ -633,10 +636,16 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
   Future<bool> didPopRoute() async => _inAppMessaging?.dismissOnBack() ?? false;
 
   Future<void> setEnabled(bool enabled) async {
-    final shouldUpdateToken =
-        !_enabled && enabled && _preferences.fcmToken != null;
+    final enabling = !_enabled && enabled;
+    final shouldUpdateToken = enabling && _preferences.fcmToken != null;
     _enabled = enabled;
     await _preferences.setEnabled(enabled);
+    final options = configuration.automaticTrackingOptions;
+    if (enabling && options.adIdTracking) {
+      await _platformInfo.resolveAdId(
+          requestTrackingAuthorization: options.requestTrackingAuthorization);
+      if (!_enabled) return;
+    }
     _inAppMessaging?.setEnabled(enabled);
     if (enabled && configuration.automaticTrackingOptions.lifecycleEventsTracking) {
       await _trackAppInstalledIfNecessary();

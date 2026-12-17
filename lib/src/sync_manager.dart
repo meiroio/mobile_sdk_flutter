@@ -100,6 +100,16 @@ class MeiroSyncManager {
     _database = null;
   }
 
+  /// Keep the outcome of an immediate rejection without storing the report.
+  Future<void> recordRejection() async {
+    final database = await _requireDatabase();
+    await database.insert(_tableName, {
+      'created_at': _clock().millisecondsSinceEpoch,
+      'payload': '{}',
+      'state': 'rejected',
+    });
+  }
+
   /// Saves an event payload for later delivery.
   Future<void> savePayload(Map<String, Object?> payload) async {
     final database = await _requireDatabase();

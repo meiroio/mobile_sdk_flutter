@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## Unreleased
 
+- Resolve the advertising ID when consent is granted after startup.
+- Retain only a redacted outcome for permanent background notification rejections.
+
 - Apply startup consent before tracking, isolate backend queues and support legacy profile adoption.
 - Add event forwarding, scheduled retry with server cooldowns and the shared in-app renderer.
 - Skip stale notification receipts and taps after a token or identity change.
