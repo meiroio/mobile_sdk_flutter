@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## Unreleased
 
+- Skip stale notification receipts and taps after a token or identity change.
+- Add registration retry, queue counts and cleanup of rejected and expired outcomes.
+
 - Resolve the Firebase token before replaying offline registrations on restart.
 - Avoid duplicate push registrations during startup and prevent profile switches from replaying notification taps.
 - Remove obsolete push tokens from offline events and send duplicate pending registrations only once per sync.

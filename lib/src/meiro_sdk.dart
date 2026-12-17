@@ -221,6 +221,18 @@ class MeiroSdk {
   /// Forgets the locally saved push token.
   static Future<void> clearFcmToken() => _requireImpl().clearFcmToken();
 
+  /// Resends the current registration for the active profile with consent.
+  static Future<void> retryPushRegistration() =>
+      _requireImpl().retryPushRegistration();
+
+  /// Counts pending, rejected and expired events for the active profile.
+  static Future<({int pending, int rejected, int expired})> getQueueStatus() =>
+      _requireImpl()._syncManager!.queueStatus();
+
+  /// Removes retained outcomes for the active profile, keeping pending events.
+  static Future<int> discardRetainedEvents() =>
+      _requireImpl()._syncManager!.discardRetainedEvents();
+
   /// Displays and tracks a Meiro Firebase message.
   static Future<void> showRemoteMessage(RemoteMessage message) {
     return _requireImpl().showRemoteMessage(message);
@@ -271,7 +283,7 @@ class MeiroSdk {
         if (profileId != null && message.data['meiro_profile'] != profileId) {
           return;
         }
-        if (!preferences.enabled) {
+        if (!preferences.enabled || preferences.fcmToken == null) {
           return;
         }
         await platformInfo.warm(configuration, includeAdvertisingId: false);
@@ -616,6 +628,12 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     return _setPushRegistration(installationId, installationId: true);
   }
 
+  Future<void> retryPushRegistration() async {
+    if (!_enabled || _preferences.fcmToken == null) return;
+    await _preferences.forgetRegistration();
+    await trackEventInternal(MeiroEventType.fcmTokenRegistered);
+  }
+
   Future<void> clearFcmToken() async {
     await _preferences.clearFcmToken();
     if (profileDelivery == null) await _preferences.forgetRegistration();
@@ -686,6 +704,11 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     }
     final destination = target?.configuration ?? configuration;
     final preferences = target?.preferences ?? _preferences;
+    if ((type == MeiroEventType.fcmMessageReceived ||
+            type == MeiroEventType.fcmMessageClick) &&
+        preferences.fcmToken == null) {
+      return;
+    }
     final session =
         target == profileDelivery ? _sessionManager : target!.session;
     final event = MeiroEvent(

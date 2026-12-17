@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import 'configuration.dart';
+import 'event.dart';
 import 'events_api.dart';
 import 'preferences.dart';
 
@@ -82,7 +83,28 @@ class MeiroSyncManager {
     await sync();
   }
 
-  /// Sends queued events and removes events older than 24 hours.
+  /// Counts pending rows and retained outcomes without reading payloads.
+  Future<({int pending, int rejected, int expired})> queueStatus() async {
+    final database = await _requireDatabase();
+    final rows = await database.rawQuery(
+        'SELECT state, COUNT(*) AS total FROM $_tableName GROUP BY state');
+    final counts = {
+      for (final row in rows) row['state'] as String: row['total'] as int,
+    };
+    return (
+      pending: counts['pending'] ?? 0,
+      rejected: counts['rejected'] ?? 0,
+      expired: counts['expired'] ?? 0,
+    );
+  }
+
+  /// Deletes only rejected and expired rows.
+  Future<int> discardRetainedEvents() async {
+    final database = await _requireDatabase();
+    return database.delete(_tableName, where: "state IN ('rejected', 'expired')");
+  }
+
+  /// Sends pending events. Retain only the outcome for terminal failures.
   Future<void> sync() async {
     if (_connectivitySubscription == null || _disposed || !_canSync()) return;
     await (_activeSync ??= _sync().whenComplete(() {
@@ -95,13 +117,15 @@ class MeiroSyncManager {
       final database = await _requireDatabase();
       final oldestAllowed =
           _clock().subtract(_eventLifetime).millisecondsSinceEpoch;
-      await database.delete(
+      await database.update(
         _tableName,
-        where: 'created_at < ?',
+        {'state': 'expired', 'payload': '{}'},
+        where: "state = 'pending' AND created_at < ?",
         whereArgs: [oldestAllowed],
       );
 
-      final rows = await database.query(_tableName, orderBy: 'id ASC');
+      final rows = await database.query(_tableName,
+          where: "state = 'pending'", orderBy: 'id ASC');
       // A permanent rejection must also consume duplicates in this batch.
       // Retryable failures stop the drain and leave the registration pending.
       final attempted = <String>{};
@@ -110,16 +134,20 @@ class MeiroSyncManager {
         final id = row['id']! as int;
         final payload = jsonDecode(row['payload']! as String);
         final event = (payload as Map).cast<String, Object?>();
-        final registration =
-            event['event_type'] == 'fcm_registration_token_registered';
-        if (registration) {
-          if (!registrationStore.isCurrentRegistration(event) ||
-              registrationStore.hasRegistration(event) ||
-              !attempted.add(registrationStore.registrationKey(event))) {
-            await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
-            continue;
-          }
-        } else if (!registrationStore.isCurrentRegistration(event)) {
+        final type = event['event_type'];
+        final registration = type == MeiroEventType.fcmTokenRegistered.id;
+        final push = registration ||
+            type == MeiroEventType.fcmMessageReceived.id ||
+            type == MeiroEventType.fcmMessageClick.id;
+        final current = registrationStore.isCurrentRegistration(event);
+        if ((push && !current) ||
+            (registration &&
+                (registrationStore.hasRegistration(event) ||
+                    !attempted.add(registrationStore.registrationKey(event))))) {
+          await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
+          continue;
+        }
+        if (!current) {
           // Keep the original event and project without replaying stale credentials.
           final firebase = event['firebase'];
           if (firebase is Map) {
@@ -134,7 +162,14 @@ class MeiroSyncManager {
           }
         } on MeiroApiException catch (error) {
           if (error.retryable) rethrow;
+          await database.update(
+            _tableName,
+            {'state': 'rejected', 'payload': '{}'},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
           _logger.log('Queued event rejected with HTTP ${error.statusCode}');
+          continue;
         }
         await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
       }
@@ -161,13 +196,20 @@ class MeiroSyncManager {
       // Each Flutter engine owns its connection; background cleanup must not
       // close the foreground SDK's connection to the same durable queue.
       singleInstance: false,
-      version: 1,
+      version: 2,
+      onUpgrade: (database, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await database.execute(
+              "ALTER TABLE $_tableName ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'");
+        }
+      },
       onCreate: (database, version) async {
         await database.execute('''
           CREATE TABLE $_tableName (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at INTEGER NOT NULL,
-            payload TEXT NOT NULL
+            payload TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending'
           )
         ''');
       },

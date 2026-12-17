@@ -130,6 +130,27 @@ void main() {
       });
     }
 
+    test('stale receipts and taps are skipped after token rotation', () async {
+      var offline = true;
+      final delivered = <String>[];
+      await http.runWithClient(() async {
+        await MeiroSdk.initProfiles(profiles: profiles, activeProfile: 'first');
+        for (final type in [MeiroEventType.fcmMessageReceived, MeiroEventType.fcmMessageClick]) {
+          await MeiroSdk.trackInternal(type, {'meiro_profile': 'first'});
+        }
+        expect((await MeiroSdk.getQueueStatus()).pending, greaterThanOrEqualTo(3));
+        await MeiroSdk.setFcmToken('new-token');
+        offline = false;
+        await MeiroSdk.performSync();
+        expect(delivered, [MeiroEventType.fcmTokenRegistered.id]);
+        expect((await MeiroSdk.getQueueStatus()).pending, 0);
+      }, () => MockClient((request) async {
+        if (offline) return http.Response('', 503);
+        delivered.add(jsonDecode(request.body)['event_type'] as String);
+        return http.Response('', 200);
+      }));
+    });
+
     test('a rejected Firebase token is attempted once per activation',
         () async {
       final registrations = <String>[];
@@ -214,6 +235,9 @@ void main() {
       expect(reports, isEmpty);
       final preferences = await SharedPreferences.getInstance();
       await preferences.setString('io.meiro.sdk.user_uuid.$key', 'owner');
+      await receive('first');
+      expect(reports, isEmpty);
+      await preferences.setString('io.meiro.sdk.fcm_token', 'current');
       await preferences.setBool('io.meiro.sdk.enabled', false);
       await receive('first');
       await preferences.setBool('io.meiro.sdk.enabled', true);
@@ -291,7 +315,7 @@ void main() {
           owner.firebaseProjectId,
         ]));
     SharedPreferences.setMockInitialValues(
-        {'io.meiro.sdk.user_uuid.$key': 'first-user'});
+        {'io.meiro.sdk.user_uuid.$key': 'first-user', 'io.meiro.sdk.fcm_token': 'current'});
     final reports = <(String, String, String)>[];
     await http.runWithClient(() async {
       await MeiroSdk.initProfiles(profiles: {
@@ -402,6 +426,41 @@ void main() {
               }));
     });
 
+    test('$mode retries saved registrations and preserves pending events', () async {
+      var status = 200;
+      var attempts = 0;
+      await http.runWithClient(() async {
+        await initialize();
+        await MeiroSdk.setFcmToken('token');
+        await MeiroSdk.setFcmToken('token');
+        expect(attempts, 1);
+        await MeiroSdk.setEnabled(false);
+        await MeiroSdk.retryPushRegistration();
+        expect(attempts, 1);
+        await MeiroSdk.setEnabled(true);
+        status = 400;
+        await MeiroSdk.retryPushRegistration();
+        expect(attempts, 2);
+        status = 503;
+        await MeiroSdk.trackCustomEvent({'name': 'pending'});
+        expect(await MeiroSdk.getQueueStatus(),
+            (pending: 1, rejected: 1, expired: 0));
+        if (named) {
+          await MeiroSdk.activateProfile('second');
+          expect(await MeiroSdk.discardRetainedEvents(), 0);
+          await MeiroSdk.activateProfile('first');
+        }
+        expect(await MeiroSdk.discardRetainedEvents(), 1);
+        expect((await MeiroSdk.getQueueStatus()).pending, 1);
+        status = 200;
+        await MeiroSdk.performSync();
+        expect((await MeiroSdk.getQueueStatus()).pending, 0);
+      }, () => MockClient((request) async {
+        attempts++;
+        return http.Response('', status);
+      }));
+    });
+
     test('$mode sends one rejected registration per offline batch', () async {
       final requests = <String>[];
       var offline = true;
@@ -504,7 +563,8 @@ class _MemorySqlite {
       case 'execute':
         return null;
       case 'query':
-        if (arguments!['sql'] == 'PRAGMA user_version') {
+        final sql = arguments!['sql'] as String;
+        if (sql == 'PRAGMA user_version') {
           return {
             'columns': ['user_version'],
             'rows': [
@@ -512,23 +572,47 @@ class _MemorySqlite {
             ]
           };
         }
+        final pending = _connections[arguments['id']]!;
+        if (sql.contains('GROUP BY state')) {
+          return {
+            'columns': ['state', 'total'],
+            'rows': [
+              for (final state in ['pending', 'expired', 'rejected'])
+                [state, pending.where((row) => row.last == state).length],
+            ],
+          };
+        }
         return {
-          'columns': ['id', 'created_at', 'payload'],
-          'rows': _connections[arguments['id']],
+          'columns': ['id', 'created_at', 'payload', 'state'],
+          'rows': pending.where((row) => row.last == 'pending').toList(),
         };
       case 'insert':
         final id = ++_nextRowId;
         final values = arguments!['arguments']! as List;
-        _connections[arguments['id']]!.add([id, ...values]);
+        _connections[arguments['id']]!.add([id, ...values, 'pending']);
         return id;
       case 'update':
         final rows = _connections[arguments!['id']]!;
         final length = rows.length;
-        final parameter = (arguments['arguments']! as List).single as int;
-        if ((arguments['sql'] as String).contains('created_at <')) {
-          rows.removeWhere((row) => (row[1]! as int) < parameter);
+        final statement = arguments['sql'] as String;
+        if (statement.contains('state IN')) {
+          rows.removeWhere((row) => row.last != 'pending');
         } else {
-          rows.removeWhere((row) => row[0] == parameter);
+          final params = arguments['arguments']! as List;
+          final value = params.last as int;
+          if (statement.startsWith('UPDATE')) {
+            for (final row in rows) {
+              final matches = statement.contains('created_at <')
+                  ? row.last == 'pending' && (row[1]! as int) < value
+                  : row[0] == value;
+              if (matches) {
+                row[3] = params.first;
+                row[2] = params[1];
+              }
+            }
+          } else {
+            rows.removeWhere((row) => row[0] == value);
+          }
         }
         return length - rows.length;
       default:

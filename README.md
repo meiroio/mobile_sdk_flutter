@@ -334,3 +334,11 @@ Event collection endpoints require HTTPS. Local loopback endpoints can use HTTP 
 
 Use the [shared acceptance checks](https://github.com/meiroio/mobile_sdk_android/blob/main/SHARED_RELEASE.md#acceptance-checks)
 for registration, token rotation, clearing, profile switching, identity reset and offline recovery.
+
+### Offline queue controls
+
+Use `MeiroSdk.retryPushRegistration()` to resend the active profile's saved token or Firebase installation ID when tracking is enabled.
+`MeiroSdk.getQueueStatus()` returns pending, rejected and expired counts for that profile.
+On sync, events older than 24 hours expire. The SDK keeps only the outcome of rejected and expired rows.
+`MeiroSdk.discardRetainedEvents()` removes these rows and returns their count. Pending events stay in the queue.
+Queued registrations, receipts and taps are skipped if their token or user is no longer current.
