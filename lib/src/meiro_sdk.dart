@@ -253,6 +253,7 @@ class MeiroSdk {
     final syncManager = MeiroSyncManager(
       api: api,
       logger: resolvedLogger,
+      registrationStore: preferences,
       profile: profile,
     );
     final notifications = MeiroNotifications(
@@ -436,6 +437,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
           api: api,
           logger: logger,
           profile: profile,
+          registrationStore: _preferences,
           canSync: () => _enabled && !_disposed,
         );
     _syncManager = syncManager;
@@ -600,6 +602,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
 
   Future<void> clearFcmToken() async {
     await _preferences.clearFcmToken();
+    if (profileDelivery == null) await _preferences.forgetRegistration();
     for (final delivery in MeiroSdk._profileDeliveries.values) {
       await delivery.preferences.forgetRegistration();
     }
@@ -609,11 +612,12 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     String value, {
     required bool installationId,
   }) async {
-    final changed = await _preferences.setPushRegistration(
+    if (value.trim().isEmpty) return;
+    await _preferences.setPushRegistration(
       value,
       installationId: installationId,
     );
-    if (changed && _enabled) {
+    if (_enabled) {
       await trackEventInternal(MeiroEventType.fcmTokenRegistered);
     }
   }
@@ -687,7 +691,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
 
     final queue = target?.queue ?? _syncManager!;
     final payload = event.toPayload();
-    if (target != null && type == MeiroEventType.fcmTokenRegistered) {
+    if (type == MeiroEventType.fcmTokenRegistered) {
       if (preferences.hasRegistration(payload)) return;
       await queue.savePayload(payload);
       await queue.syncAfterInsert();

@@ -15,7 +15,7 @@ class MeiroSyncManager {
   MeiroSyncManager({
     required MeiroEventsApi api,
     required MeiroLogger logger,
-    this.registrationStore,
+    required this.registrationStore,
     Connectivity? connectivity,
     Future<Database> Function()? databaseProvider,
     DateTime Function()? clock,
@@ -28,8 +28,8 @@ class MeiroSyncManager {
         _clock = clock ?? DateTime.now,
         _canSync = canSync ?? (() => true);
 
-  /// Stores successful registrations for named profiles.
-  final MeiroPreferences? registrationStore;
+  /// Checks queued registrations and records successful delivery.
+  final MeiroPreferences registrationStore;
   final MeiroEventsApi _api;
   final MeiroLogger _logger;
   final Connectivity _connectivity;
@@ -106,11 +106,8 @@ class MeiroSyncManager {
         final registration =
             event['event_type'] == 'fcm_registration_token_registered';
         if (registration) {
-          final firebase = event['firebase'];
-          final token = firebase is Map ? firebase['registration_token'] : null;
-          if (token is! String ||
-              token.trim().isEmpty ||
-              (registrationStore?.hasRegistration(event) ?? false)) {
+          if (!registrationStore.isCurrentRegistration(event) ||
+              registrationStore.hasRegistration(event)) {
             await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
             continue;
           }
@@ -118,7 +115,7 @@ class MeiroSyncManager {
         try {
           await _api.sendPayload(event);
           if (registration) {
-            await registrationStore?.acknowledgeRegistration(event);
+            await registrationStore.acknowledgeRegistration(event);
           }
         } on MeiroApiException catch (error) {
           if (error.retryable) rethrow;

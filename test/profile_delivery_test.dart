@@ -142,23 +142,21 @@ void main() {
         'first': configuration('first'),
         'second': configuration('second'),
       }, activeProfile: 'first');
-      Future<void> register() =>
-          MeiroSdk.trackInternal(MeiroEventType.fcmTokenRegistered, {});
       await MeiroSdk.setFcmToken('token');
-      await register();
+      await MeiroSdk.setFcmToken('token');
       offline = false;
       await MeiroSdk.performSync();
       await MeiroSdk.activateProfile('second');
-      await register();
+      await MeiroSdk.setFcmToken('token');
       await MeiroSdk.activateProfile('first');
-      await register();
+      await MeiroSdk.setFcmToken('token');
       expect(reports, ['first.example.com', 'second.example.com']);
       await MeiroSdk.setFirebaseInstallationId('token');
-      await register();
+      await MeiroSdk.setFirebaseInstallationId('token');
       await MeiroSdk.resetIdentity();
-      await register();
+      await MeiroSdk.setFirebaseInstallationId('token');
       await MeiroSdk.setFcmToken('replacement');
-      await register();
+      await MeiroSdk.setFcmToken('replacement');
       expect(reports.length, 5);
     },
         () => MockClient((request) async {
@@ -167,6 +165,65 @@ void main() {
               return http.Response('', 200);
             }));
   });
+  for (final named in [false, true]) {
+    final mode = named ? 'named profiles' : 'single backend';
+    Future<void> initialize() async {
+      if (named) {
+        await MeiroSdk.initProfiles(profiles: {
+          'first': configuration('first'),
+          'second': configuration('second'),
+        }, activeProfile: 'first');
+      } else {
+        await MeiroSdk.init(configuration: configuration('first'));
+      }
+      await MeiroSdk.performSync();
+    }
+
+    test(
+        '$mode discards cleared registrations after restart and delivers other events',
+        () async {
+      final delivered = <String>[];
+      var offline = true;
+      await http.runWithClient(() async {
+        await initialize();
+        await MeiroSdk.setFcmToken('old');
+        await MeiroSdk.trackCustomEvent({'name': 'kept'});
+        if (named) await MeiroSdk.activateProfile('second');
+        await MeiroSdk.clearFcmToken();
+        await MeiroSdk.dispose();
+        offline = false;
+        await initialize();
+        expect(delivered, [MeiroEventType.custom.id]);
+        await MeiroSdk.setFcmToken('old');
+        expect(delivered.last, MeiroEventType.fcmTokenRegistered.id);
+      },
+          () => MockClient((request) async {
+                if (offline) return http.Response('', 503);
+                delivered.add(jsonDecode(request.body)['event_type'] as String);
+                return http.Response('', 200);
+              }));
+    });
+
+    test('$mode registers the same installation ID once per identity',
+        () async {
+      final users = <String>[];
+      await http.runWithClient(() async {
+        await initialize();
+        final first = MeiroSdk.userId;
+        await MeiroSdk.setFirebaseInstallationId('same');
+        await MeiroSdk.resetIdentity();
+        final second = MeiroSdk.userId;
+        expect(second, isNot(first));
+        await MeiroSdk.setFirebaseInstallationId('same');
+        await MeiroSdk.setFirebaseInstallationId('same');
+        expect(users, [first, second]);
+      },
+          () => MockClient((request) async {
+                users.add(jsonDecode(request.body)['user_id'] as String);
+                return http.Response('', 200);
+              }));
+    });
+  }
 }
 
 class _MemorySqlite {

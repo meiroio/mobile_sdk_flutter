@@ -100,6 +100,18 @@ class MeiroPreferences {
         ]));
   }
 
+  /// A queued registration can outlive a token clear, rotation or identity reset.
+  bool isCurrentRegistration(Map<String, Object?> event) {
+    final firebase = event['firebase'];
+    return hasIdentity &&
+        event['user_id'] == userId &&
+        firebase is Map &&
+        fcmToken != null &&
+        firebase['registration_token'] == fcmToken &&
+        firebase['registration_type'] ==
+            (isFirebaseInstallationId ? 'fid' : null);
+  }
+
   /// Acknowledgements are scoped to this backend and survive restarts.
   bool hasRegistration(Map<String, Object?> event) =>
       _sharedPreferences.getString(_profileKey('io.meiro.sdk.registration')) ==
@@ -107,6 +119,7 @@ class MeiroPreferences {
 
   /// Records a successful delivery for the current profile.
   Future<void> acknowledgeRegistration(Map<String, Object?> event) async {
+    if (!isCurrentRegistration(event)) return;
     await _sharedPreferences.setString(
         _profileKey('io.meiro.sdk.registration'), _registrationKey(event));
   }

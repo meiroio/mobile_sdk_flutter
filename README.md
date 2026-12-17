@@ -326,6 +326,6 @@ Use MeiroSdk.initProfiles with a map of profile IDs to MeiroConfiguration object
 
 For named profiles, include the owning profile ID as `meiro_profile` in the push data. Receipts and clicks use that profile’s saved identity and queue. Missing or unknown owners skip tracking. An acknowledged registration is reused until its user, token or registration type changes.
 
-If the app handles Firebase messages in a background isolate, pass the matching configuration and profileId to MeiroSdk.handleBackgroundMessage. Enable usesFirebaseInstallationId in the push configuration and call MeiroSdk.setFirebaseInstallationId when Firebase registers the app by installation ID, or use MeiroSdk.setFcmToken for a legacy FCM token. MeiroSdk.clearFcmToken forgets the local registration.
+If the app handles Firebase messages in a background isolate, pass the matching configuration and profileId to MeiroSdk.handleBackgroundMessage. Enable usesFirebaseInstallationId in the push configuration and call MeiroSdk.setFirebaseInstallationId when Firebase registers the app by installation ID, or use MeiroSdk.setFcmToken for a legacy FCM token. MeiroSdk.clearFcmToken clears the stored token and invalidates pending registrations. After resetting identity, supply the token or installation ID again to register the new identity.
 
 Event collection endpoints require HTTPS. Local loopback endpoints can use HTTP for testing.
