@@ -1,7 +1,7 @@
 {
   "commits": {
     "mobile_sdk_android": "8fd2c27a95fb69a8e72c7d316b32dd4987aa47b1",
-    "mobile_sdk_flutter": "71a669257241f43623fd198840e725687f02aec6",
+    "mobile_sdk_flutter": "9c16bc344f5d37fe40d3a516a258b9ef1a10dfe2",
     "mobile_sdk_ios": "38b7c19c2d1132ac0fc6aa5a848b279c12a950a0",
     "mobile_sdk_react_native": "433c50f760a57dabb3c05a3463a2ca013c9ddac3"
   },
