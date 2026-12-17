@@ -1,9 +1,9 @@
 {
   "commits": {
     "mobile_sdk_android": "21b0752c709ddf494d64f849ea405f31d8e58ceb",
-    "mobile_sdk_flutter": "f6864003b9150b354adb270c913789f1cb257e3d",
+    "mobile_sdk_flutter": "39e8196a876be4e263a76ba4acf2fa40b9ae4a11",
     "mobile_sdk_ios": "1caa8cd00a86f7eafde37c0be2423ebbea3fb01c",
-    "mobile_sdk_react_native": "d84e2b9778d4efcb32d1971c1e8f1d42a462699a"
+    "mobile_sdk_react_native": "c0442d8ea08ab44065c6c2c854fd44c26007c15c"
   },
   "reactNativePins": {
     "android": "3.1.2",
