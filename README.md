@@ -275,9 +275,17 @@ print(profile.audiences);
 Profile API keys embedded in a mobile application can be extracted. Use a
 backend proxy when the returned profile data requires real authorization.
 
+## Startup consent and forwarding
+
+Set `initiallyEnabled: false` in MeiroConfiguration to start without sending events or forwarding them. Omit it to restore saved consent. All profiles share consent. Use `await MeiroSdk.setEnabled(true)` after consent.
+
+Configure `eventForwarding: MeiroEventForwarding(forward: (name, properties) { /* call another SDK */ })` for foreground events. The callback receives a copy of the event properties, once at enqueue time. Filter with `excludedEventTypes` and `excludedCustomEventNames`. Set `eventNamePrefix` or `customEventNameKey` to customize names.
+
 ## Offline Support
 
-Events are sent immediately. If sending fails, the serialized event payload is stored in a local SQLite queue for up to 24 hours. The SDK retries queued events on app start, foreground, and network connectivity changes.
+Foreground events enter the destination's SQLite queue before delivery. Transient failures retry after 30 seconds, doubling up to one hour. Retry deadlines survive restarts. Explicit performSync can bypass local backoff but always honors Retry-After. Only the original destination can drain a queue.
+
+On the first upgrade, start with the original single-backend configuration so the SDK can bind previously unlabelled storage. To switch to named profiles, pass `legacyProfile` to initProfiles with the original backend's profile ID. It inherits the identity and queue. A conflicting assignment is rejected.
 
 ## Advertising ID
 

@@ -62,7 +62,14 @@ class MeiroSdk {
     WidgetsFlutterBinding.ensureInitialized();
     final resolvedLogger =
         logger ?? MeiroConsoleLogger(enabled: configuration.debugMode);
-    final impl = _MeiroSdkImpl(configuration, resolvedLogger);
+    _switchingProfile = true;
+    late final _MeiroSdkImpl impl;
+    try {
+      impl = _MeiroSdkImpl(configuration, resolvedLogger,
+          profile: await _storageKey(null, configuration, single: true));
+    } finally {
+      _switchingProfile = false;
+    }
     _impl = impl;
     try {
       await impl.init();
@@ -77,6 +84,7 @@ class MeiroSdk {
   static Future<void> initProfiles({
     required Map<String, MeiroConfiguration> profiles,
     required String activeProfile,
+    String? legacyProfile,
     MeiroLogger? logger,
   }) async {
     if (_impl != null || _switchingProfile) {
@@ -89,13 +97,25 @@ class MeiroSdk {
       );
     }
     WidgetsFlutterBinding.ensureInitialized();
+    if (legacyProfile != null && !profiles.containsKey(legacyProfile)) {
+      throw ArgumentError('Unknown legacy profile.');
+    }
+    final consent = profiles.values
+        .map((config) => config.initiallyEnabled).whereType<bool>().toSet();
+    if (consent.length > 1) {
+      throw ArgumentError('Profiles must share tracking consent.');
+    }
     _switchingProfile = true;
     try {
+      if (consent.isNotEmpty) {
+        await (await MeiroPreferences.create()).setEnabled(consent.single);
+      }
       final resolvedLogger =
           logger ?? MeiroConsoleLogger(enabled: configuration.debugMode);
       final notificationSession = MeiroNotificationSession();
       for (final entry in profiles.entries) {
-        final key = _profileStorageKey(entry.key, entry.value);
+        final key = await _storageKey(entry.key, entry.value,
+            single: entry.key == legacyProfile);
         final delivery = _ProfileDelivery(entry.value, resolvedLogger, key,
             await MeiroPreferences.create(profile: key), notificationSession);
         _profileDeliveries[entry.key] = delivery;
@@ -171,8 +191,35 @@ class MeiroSdk {
     }
   }
 
+  // The old database has no suffix. Bind it once, including across restarts.
+  static Future<String?> _storageKey(String? id, MeiroConfiguration config,
+      {bool single = false}) async {
+    final prefs = await SharedPreferences.getInstance();
+    const owner = 'io.meiro.sdk.original_destination';
+    const migration = 'io.meiro.sdk.legacy_profile';
+    final destination = _profileStorageKey(null, config);
+    final named = _profileStorageKey(id, config);
+    if (id != null && single) {
+      final previous = prefs.getString(migration);
+      if ((previous != null && previous != named) ||
+          (prefs.containsKey(owner) && prefs.getString(owner) != destination) ||
+          prefs.containsKey('io.meiro.sdk.user_uuid.$named')) {
+        throw StateError('Legacy profile conflicts with existing storage.');
+      }
+      if (!await prefs.setString(migration, named)) {
+        throw StateError('Cannot persist legacy profile.');
+      }
+    }
+    if (id != null && prefs.getString(migration) != named) return named;
+    if (!prefs.containsKey(owner) && single &&
+        !await prefs.setString(owner, destination)) {
+      throw StateError('Cannot bind the original queue.');
+    }
+    return prefs.getString(owner) == destination ? null : destination;
+  }
+
   static String _profileStorageKey(
-    String id,
+    String? id,
     MeiroConfiguration configuration,
   ) =>
       const Uuid().v5(
@@ -254,8 +301,7 @@ class MeiroSdk {
       return;
     }
     WidgetsFlutterBinding.ensureInitialized();
-    final profile =
-        profileId == null ? null : _profileStorageKey(profileId, configuration);
+    final profile = await _storageKey(profileId, configuration);
     final preferences = await MeiroPreferences.create(profile: profile);
     if (!preferences.hasIdentity) {
       return;
@@ -304,6 +350,10 @@ class MeiroSdk {
             sessionId: sessionManager.getSessionId(),
           ),
         );
+        if (syncManager.coolingDown) {
+          await syncManager.savePayload(event.toPayload());
+          return;
+        }
         try {
           await api.sendEvent(event).timeout(_backgroundRequestTimeout);
           resolvedLogger.log('Background event ${type.id} sent');
@@ -314,6 +364,9 @@ class MeiroSdk {
             stackTrace,
           );
           await syncManager.savePayload(event.toPayload());
+          if (error is! MeiroApiException || error.retryable) {
+            await syncManager.deferDelivery(error);
+          }
         }
       },
     );
@@ -338,9 +391,9 @@ class MeiroSdk {
   /// Performs queued event sync.
   static Future<void> performSync() => _requireImpl().performSync();
 
-  static Future<void> _syncProfiles() async {
+  static Future<void> _syncProfiles(bool manual) async {
     await Future.wait(
-        _profileDeliveries.values.map((delivery) => delivery.queue.sync()));
+        _profileDeliveries.values.map((delivery) => delivery.queue.sync(manual: manual)));
   }
 
   static Future<void> _disposeProfileDeliveries() async {
@@ -385,7 +438,7 @@ class MeiroSdk {
 }
 
 class _ProfileDelivery {
-  _ProfileDelivery(this.configuration, MeiroLogger logger, String profile,
+  _ProfileDelivery(this.configuration, MeiroLogger logger, String? profile,
       this.preferences, this.notificationSession)
       : api = MeiroEventsApi(endpoint: configuration.endpoint) {
     queue = MeiroSyncManager(
@@ -421,7 +474,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
   final MeiroLogger logger;
   final String? profile;
   final _ProfileDelivery? profileDelivery;
-  final Future<void> Function()? syncProfiles;
+  final Future<void> Function(bool)? syncProfiles;
 
   late final MeiroPreferences _preferences;
   late final MeiroSessionManager _sessionManager;
@@ -445,6 +498,9 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
   Future<void> init() async {
     _preferences = profileDelivery?.preferences ??
         await MeiroPreferences.create(profile: profile);
+    if (profileDelivery == null && configuration.initiallyEnabled != null) {
+      await _preferences.setEnabled(configuration.initiallyEnabled!);
+    }
     await _preferences.ensureIdentity();
     _enabled = _preferences.enabled;
     _sessionManager = MeiroSessionManager();
@@ -475,7 +531,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     );
     _notifications = notifications;
 
-    await _platformInfo.warm(configuration);
+    await _platformInfo.warm(configuration, includeAdvertisingId: _enabled);
     if (configuration.inAppMessagingEnabled) {
       _inAppMessaging = MeiroInAppMessaging(
         store: MeiroInAppStore(
@@ -501,17 +557,14 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
       await syncManager.init();
     }
 
-    if (configuration.automaticTrackingOptions.lifecycleEventsTracking ||
-        configuration.inAppMessagingEnabled) {
-      WidgetsBinding.instance.addObserver(this);
-      if (configuration.automaticTrackingOptions.lifecycleEventsTracking) {
-        await _trackAppInstalledIfNecessary();
-      }
+    WidgetsBinding.instance.addObserver(this);
+    if (configuration.automaticTrackingOptions.lifecycleEventsTracking) {
+      await _trackAppInstalledIfNecessary();
     }
 
     await notifications.init();
     // Only fall back to the cached registration if Firebase supplied none.
-    if (profile != null &&
+    if (profileDelivery != null &&
         configuration.pushNotifications.pushEnabled &&
         !receivedToken &&
         _preferences.fcmToken != null) {
@@ -560,7 +613,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
         if (configuration.automaticTrackingOptions.lifecycleEventsTracking) {
           unawaited(trackEventInternal(MeiroEventType.appForeground));
         }
-        unawaited(performSync());
+        unawaited(performSync(manual: false));
         if (_inAppMessaging != null) unawaited(_inAppMessaging!.foreground());
         break;
       case AppLifecycleState.inactive:
@@ -585,6 +638,10 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     _enabled = enabled;
     await _preferences.setEnabled(enabled);
     _inAppMessaging?.setEnabled(enabled);
+    if (enabled && configuration.automaticTrackingOptions.lifecycleEventsTracking) {
+      await _trackAppInstalledIfNecessary();
+    }
+    if (enabled) await performSync(manual: false);
     if (shouldUpdateToken) {
       await trackEventInternal(MeiroEventType.fcmTokenRegistered);
     }
@@ -660,12 +717,12 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     return _notifications!.show(message);
   }
 
-  Future<void> performSync() async {
+  Future<void> performSync({bool manual = true}) async {
     if (!_enabled || _disposed) return;
     if (syncProfiles != null) {
-      await syncProfiles!();
+      await syncProfiles!(manual);
     } else {
-      await _syncManager?.sync();
+      await _syncManager?.sync(manual: manual);
     }
   }
 
@@ -730,29 +787,33 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
 
     final queue = target?.queue ?? _syncManager!;
     final payload = event.toPayload();
-    if (type == MeiroEventType.fcmTokenRegistered) {
-      if (preferences.hasRegistration(payload)) return;
-      await queue.savePayload(payload);
-      await queue.syncAfterInsert();
-      return;
-    }
+    final registration = type == MeiroEventType.fcmTokenRegistered;
+    if (registration && preferences.hasRegistration(payload)) return;
+    await queue.savePayload(payload);
+    _forward(destination, type, payload);
+    if (!registration) session.eventSent();
+    await queue.syncAfterInsert();
+  }
+
+  void _forward(MeiroConfiguration destination, MeiroEventType type,
+      Map<String, Object?> payload) {
+    final settings = destination.eventForwarding;
+    if (!_enabled || settings == null || settings.excludedEventTypes.contains(type.id)) return;
     try {
-      await (target?.api ?? _api!).sendPayload(payload);
-      logger.log('Event ${type.id} sent');
-    } catch (error, stackTrace) {
-      logger.log(
-        'Event ${type.id} send failed; saving offline',
-        error,
-        stackTrace,
-      );
-      await queue.savePayload(payload);
-    } finally {
-      session.eventSent();
+      final properties = (jsonDecode(jsonEncode(payload['event_data'] ?? {})) as Map)
+          .cast<String, Object?>();
+      final custom = type == MeiroEventType.custom;
+      final value = properties[settings.customEventNameKey];
+      final name = custom && value is String && value.isNotEmpty ? value : type.id;
+      if (custom && settings.excludedCustomEventNames.contains(name)) return;
+      settings.forward('${settings.eventNamePrefix}$name', properties);
+    } catch (_) {
+      logger.log('Event forwarding failed');
     }
   }
 
   Future<void> _trackAppInstalledIfNecessary() async {
-    if (!_preferences.freshInstall) {
+    if (!_enabled || !_preferences.freshInstall) {
       return;
     }
     await trackEventInternal(MeiroEventType.appInstalled);

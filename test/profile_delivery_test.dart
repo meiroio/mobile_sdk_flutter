@@ -112,6 +112,8 @@ void main() {
           offline = false;
           if (rotated) token = 'replacement';
           await MeiroSdk.init(configuration: profiles['first']!);
+          expect(attempts, isEmpty, reason: 'Retry deadline survives restart');
+          await MeiroSdk.performSync();
           expect(attempts, [token]);
           if (!rotated) {
             await MeiroSdk.setFcmToken('saved');
@@ -256,6 +258,86 @@ void main() {
               reports.add(jsonDecode(request.body) as Map<String, dynamic>);
               return http.Response('', 200);
             }));
+  });
+
+  test('startup consent blocks automatic tracking and forwarding', () async {
+    final names = <String>[];
+    final requests = <String>[];
+    final config = configuration('first').copyWith(
+      initiallyEnabled: false,
+      automaticTrackingOptions: const MeiroAutomaticTrackingOptions(adIdTracking: false),
+      eventForwarding: MeiroEventForwarding(
+        eventNamePrefix: 'demo_',
+        excludedCustomEventNames: const {'private'},
+        forward: (name, data) {
+          names.add(name);
+          data.clear();
+        },
+      ),
+    );
+    await http.runWithClient(() async {
+      await MeiroSdk.init(configuration: config);
+      await MeiroSdk.trackCustomEvent({'name': 'before'});
+      expect(requests, isEmpty);
+      expect(names, isEmpty);
+      await MeiroSdk.setEnabled(true);
+      await MeiroSdk.trackCustomEvent({'name': 'private'});
+      await MeiroSdk.trackCustomEvent({'name': 'order'});
+      expect(names, ['demo_app_installed', 'demo_order']);
+      expect(requests, ['app_installed', 'private', 'order']);
+    }, () => MockClient((request) async {
+      final data = jsonDecode(request.body);
+      requests.add((data['event_data']?['name'] ?? data['event_type']) as String);
+      return http.Response('', 200);
+    }));
+  });
+
+  test('only the original backend can adopt its identity and pending queue', () async {
+    final hosts = <String>[];
+    var offline = true;
+    final first = configuration('first');
+    final second = configuration('second');
+    await http.runWithClient(() async {
+      await MeiroSdk.init(configuration: first);
+      final user = MeiroSdk.userId;
+      await MeiroSdk.trackCustomEvent({'name': 'offline'});
+      await MeiroSdk.dispose();
+      offline = false;
+      await MeiroSdk.init(configuration: second);
+      expect(MeiroSdk.userId, isNot(user));
+      await MeiroSdk.performSync();
+      expect(hosts, isEmpty);
+      await MeiroSdk.dispose();
+      await MeiroSdk.initProfiles(profiles: {'one': first, 'two': second},
+          activeProfile: 'one', legacyProfile: 'one');
+      expect(MeiroSdk.userId, user);
+      await MeiroSdk.performSync();
+      expect(hosts, ['first.example.com']);
+      await MeiroSdk.dispose();
+      await expectLater(MeiroSdk.initProfiles(profiles: {'two': second},
+          activeProfile: 'two', legacyProfile: 'two'), throwsStateError);
+    }, () => MockClient((request) async {
+      if (offline) return http.Response('', 503);
+      hosts.add(request.url.host);
+      return http.Response('', 200);
+    }));
+  });
+
+  test('server cooldown blocks manual retry and fresh events across restart', () async {
+    var calls = 0;
+    await http.runWithClient(() async {
+      await MeiroSdk.init(configuration: configuration('first'));
+      await MeiroSdk.setFcmToken('token');
+      await MeiroSdk.dispose();
+      await MeiroSdk.init(configuration: configuration('first'));
+      await MeiroSdk.trackCustomEvent({'name': 'new'});
+      await MeiroSdk.performSync();
+      expect(calls, 1);
+      expect((await MeiroSdk.getQueueStatus()).pending, 2);
+    }, () => MockClient((request) async {
+      calls++;
+      return http.Response('', 429, headers: {'retry-after': '120'});
+    }));
   });
 
   test('an inactive profile drains its own queue past a rejected event',

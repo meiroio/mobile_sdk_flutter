@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show HttpDate;
 
 import 'package:http/http.dart' as http;
 
@@ -47,6 +48,7 @@ class MeiroEventsApi {
         'Request failed with status ${response.statusCode}',
         response.statusCode,
         response.body,
+        response.headers['retry-after'],
       );
     }
   }
@@ -103,7 +105,25 @@ class MeiroEventsApi {
 /// Error returned by the Meiro event endpoint.
 class MeiroApiException implements Exception {
   /// Creates an API exception.
-  const MeiroApiException(this.message, this.statusCode, this.body);
+  const MeiroApiException(this.message, this.statusCode, this.body, [this.retryAfter]);
+
+  /// Server retry deadline, expressed in seconds or as an HTTP date.
+  final String? retryAfter;
+
+  /// Earliest server-approved retry time.
+  DateTime? retryDeadline(DateTime now) {
+    final value = retryAfter?.trim();
+    if (value == null) return null;
+    final seconds = int.tryParse(value);
+    if (seconds != null && seconds >= 0 && seconds <= 2147483647) {
+      return now.add(Duration(seconds: seconds));
+    }
+    try {
+      return HttpDate.parse(value);
+    } on Exception {
+      return null;
+    }
+  }
 
   /// Error message.
   final String message;

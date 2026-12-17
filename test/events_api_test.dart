@@ -5,6 +5,15 @@ import 'package:meiro_sdk/src/events_api.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('server retry dates, seconds and malformed values', () {
+    final now = DateTime.utc(2026);
+    DateTime? deadline(String header) =>
+        MeiroApiException('retry', 503, '', header).retryDeadline(now);
+    expect(deadline('30'), now.add(const Duration(seconds: 30)));
+    expect(deadline('Thu, 01 Jan 2026 00:01:00 GMT'), now.add(const Duration(minutes: 1)));
+    expect(deadline('invalid'), isNull);
+  });
+
   group('MeiroEventsApi', () {
     test('allows HTTPS and local HTTP endpoints only', () {
       for (final host in ['localhost', '127.0.0.2', '[::1]']) {

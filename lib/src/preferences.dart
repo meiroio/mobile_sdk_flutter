@@ -130,6 +130,23 @@ class MeiroPreferences {
     await _sharedPreferences.remove(_profileKey('io.meiro.sdk.registration'));
   }
 
+  /// Retry state belongs to this queue, including after process restart.
+  ({int attempt, int due, int server}) get retry {
+    final raw = _sharedPreferences.getStringList(_profileKey('io.meiro.sdk.retry'));
+    if (raw == null) return (attempt: 0, due: 0, server: 0);
+    return (attempt: int.parse(raw[0]), due: int.parse(raw[1]), server: int.parse(raw[2]));
+  }
+
+  /// Persist the backoff and the independent server deadline together.
+  Future<void> setRetry(int attempt, int due, int server) async {
+    final key = _profileKey('io.meiro.sdk.retry');
+    if (attempt == 0) {
+      await _sharedPreferences.remove(key);
+    } else {
+      await _sharedPreferences.setStringList(key, ['$attempt', '$due', '$server']);
+    }
+  }
+
   /// Whether this is the first launch after install.
   bool get freshInstall => _sharedPreferences.getBool(_freshInstallKey) ?? true;
 

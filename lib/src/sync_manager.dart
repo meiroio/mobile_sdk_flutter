@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max, min;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:path/path.dart' as p;
@@ -42,6 +43,30 @@ class MeiroSyncManager {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   Future<void>? _activeSync;
   bool _disposed = false;
+  Timer? _timer;
+
+  /// A server cooldown also applies to newly created events.
+  bool get coolingDown =>
+      registrationStore.retry.due > _clock().millisecondsSinceEpoch;
+
+  void _schedule(int due) {
+    _timer?.cancel();
+    if (_disposed || _connectivitySubscription == null || !_canSync()) return;
+    final delay = max(0, due - _clock().millisecondsSinceEpoch);
+    _timer = Timer(Duration(milliseconds: delay), () => unawaited(sync()));
+  }
+
+  /// Retry transient failures starting at 30 seconds, capped at one hour.
+  Future<void> deferDelivery(Object error) async {
+    final now = _clock();
+    final previous = registrationStore.retry;
+    final seconds = min(3600, 30 << min(previous.attempt, 7));
+    final deadline = error is MeiroApiException ? error.retryDeadline(now) : null;
+    final server = max(previous.server, deadline?.millisecondsSinceEpoch ?? 0);
+    final due = max(server, now.millisecondsSinceEpoch + seconds * 1000);
+    await registrationStore.setRetry(previous.attempt + 1, due, server);
+    _schedule(due);
+  }
 
   /// Opens storage before Firebase resolves the current registration.
   Future<void> init() async {
@@ -62,6 +87,7 @@ class MeiroSyncManager {
   /// Disposes subscriptions.
   Future<void> dispose() async {
     _disposed = true;
+    _timer?.cancel();
     await _connectivitySubscription?.cancel();
     await _activeSync;
     await _database?.close();
@@ -105,8 +131,14 @@ class MeiroSyncManager {
   }
 
   /// Sends pending events. Retain only the outcome for terminal failures.
-  Future<void> sync() async {
+  Future<void> sync({bool manual = false}) async {
     if (_connectivitySubscription == null || _disposed || !_canSync()) return;
+    final retry = registrationStore.retry;
+    if ((manual ? retry.server : retry.due) > _clock().millisecondsSinceEpoch) {
+      _schedule(retry.due);
+      return;
+    }
+    _timer?.cancel();
     await (_activeSync ??= _sync().whenComplete(() {
       _activeSync = null;
     }));
@@ -161,7 +193,10 @@ class MeiroSyncManager {
             await registrationStore.acknowledgeRegistration(event);
           }
         } on MeiroApiException catch (error) {
-          if (error.retryable) rethrow;
+          if (error.retryable) {
+            await deferDelivery(error);
+            return;
+          }
           await database.update(
             _tableName,
             {'state': 'rejected', 'payload': '{}'},
@@ -170,8 +205,14 @@ class MeiroSyncManager {
           );
           _logger.log('Queued event rejected with HTTP ${error.statusCode}');
           continue;
+        } on Exception catch (error) {
+          await deferDelivery(error);
+          return;
         }
         await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
+      }
+      if (!_disposed && _canSync() && registrationStore.retry.attempt != 0) {
+        await registrationStore.setRetry(0, 0, 0);
       }
     } catch (error, stackTrace) {
       _logger.log('Event sync failed', error, stackTrace);
