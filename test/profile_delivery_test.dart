@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -263,7 +264,9 @@ void main() {
             }));
   });
 
-  testWidgets('scheduled retry doubles its delay and clears on success', (tester) async {
+  test('scheduled retry doubles its delay and clears on success', () async {
+    // Keep platform-channel futures on the real event loop. Control only retries.
+    final retries = <(Duration, Future<void> Function())>[];
     var now = DateTime.utc(2026);
     final preferences = await MeiroPreferences.create();
     var attempts = 0;
@@ -277,6 +280,10 @@ void main() {
       logger: const MeiroConsoleLogger(enabled: false),
       registrationStore: preferences,
       clock: () => now,
+      retryTimer: (delay, retry) {
+        retries.add((delay, retry));
+        return Timer(delay, () {})..cancel();
+      },
     );
     try {
       await queue.init();
@@ -288,10 +295,14 @@ void main() {
         final before = attempts;
         final delay = Duration(seconds: seconds);
         expect(preferences.retry.due, now.add(delay).millisecondsSinceEpoch);
+        expect(retries, hasLength(1));
+        final scheduled = retries.removeAt(0);
+        expect(scheduled.$1, delay);
         now = now.add(delay);
-        await tester.pump(delay);
+        await scheduled.$2();
         expect(attempts, before + 1);
       }
+      expect(retries, isEmpty);
       expect(preferences.retry.attempt, 0);
       expect((await queue.queueStatus()).pending, 0);
     } finally {

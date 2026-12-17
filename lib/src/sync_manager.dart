@@ -21,6 +21,7 @@ class MeiroSyncManager {
     Connectivity? connectivity,
     Future<Database> Function()? databaseProvider,
     DateTime Function()? clock,
+    Timer Function(Duration, Future<void> Function())? retryTimer,
     String? profile,
     bool Function()? canSync,
   })  : _api = api,
@@ -28,6 +29,7 @@ class MeiroSyncManager {
         _connectivity = connectivity ?? Connectivity(),
         _databaseProvider = databaseProvider ?? (() => _openDatabase(profile)),
         _clock = clock ?? DateTime.now,
+        _retryTimer = retryTimer ?? _startRetryTimer,
         _canSync = canSync ?? (() => true);
 
   /// Checks queued registrations and records successful delivery.
@@ -36,8 +38,12 @@ class MeiroSyncManager {
   final MeiroLogger _logger;
   final Connectivity _connectivity;
   final Future<Database> Function() _databaseProvider;
-  final DateTime Function() _clock;
   final bool Function() _canSync;
+  final DateTime Function() _clock;
+  final Timer Function(Duration, Future<void> Function()) _retryTimer;
+
+  static Timer _startRetryTimer(Duration delay, Future<void> Function() retry) =>
+      Timer(delay, () => unawaited(retry()));
 
   Database? _database;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
@@ -53,7 +59,7 @@ class MeiroSyncManager {
     _timer?.cancel();
     if (_disposed || _connectivitySubscription == null || !_canSync()) return;
     final delay = max(0, due - _clock().millisecondsSinceEpoch);
-    _timer = Timer(Duration(milliseconds: delay), () => unawaited(sync()));
+    _timer = _retryTimer(Duration(milliseconds: delay), () => sync());
   }
 
   /// Retry transient failures starting at 30 seconds, capped at one hour.
