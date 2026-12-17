@@ -133,7 +133,7 @@ class MeiroApiException implements Exception {
 
   /// Whether this failure may succeed on a later delivery attempt.
   bool get retryable =>
-      statusCode == 408 || statusCode == 429 || statusCode >= 500;
+      const {408, 429, 500, 502, 503, 504}.contains(statusCode);
 
   /// Response body.
   final String body;

@@ -6,6 +6,9 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:meiro_sdk/src/event.dart';
+import 'package:meiro_sdk/src/events_api.dart';
+import 'package:meiro_sdk/src/preferences.dart';
+import 'package:meiro_sdk/src/sync_manager.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -258,6 +261,43 @@ void main() {
               reports.add(jsonDecode(request.body) as Map<String, dynamic>);
               return http.Response('', 200);
             }));
+  });
+
+  testWidgets('scheduled retry doubles its delay and clears on success', (tester) async {
+    var now = DateTime.utc(2026);
+    final preferences = await MeiroPreferences.create();
+    var attempts = 0;
+    final api = MeiroEventsApi(
+      endpoint: configuration('first').endpoint,
+      client: MockClient((request) async =>
+          http.Response('', ++attempts < 3 ? 503 : 200)),
+    );
+    final queue = MeiroSyncManager(
+      api: api,
+      logger: const MeiroConsoleLogger(enabled: false),
+      registrationStore: preferences,
+      clock: () => now,
+    );
+    try {
+      await queue.init();
+      queue.startDelivery();
+      await queue.savePayload({'event_type': 'event_custom'});
+      await queue.sync();
+      expect(attempts, 1);
+      for (final seconds in [30, 60]) {
+        final before = attempts;
+        final delay = Duration(seconds: seconds);
+        expect(preferences.retry.due, now.add(delay).millisecondsSinceEpoch);
+        now = now.add(delay);
+        await tester.pump(delay);
+        expect(attempts, before + 1);
+      }
+      expect(preferences.retry.attempt, 0);
+      expect((await queue.queueStatus()).pending, 0);
+    } finally {
+      await queue.dispose();
+      api.close();
+    }
   });
 
   test('startup consent blocks automatic tracking and forwarding', () async {

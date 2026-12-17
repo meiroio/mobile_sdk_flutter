@@ -14,6 +14,15 @@ void main() {
     expect(deadline('invalid'), isNull);
   });
 
+  test('only transient native delivery statuses retry', () {
+    for (final status in [408, 429, 500, 502, 503, 504]) {
+      expect(MeiroApiException('retry', status, '').retryable, isTrue);
+    }
+    for (final status in [400, 401, 403, 404, 501, 505]) {
+      expect(MeiroApiException('reject', status, '').retryable, isFalse);
+    }
+  });
+
   group('MeiroEventsApi', () {
     test('allows HTTPS and local HTTP endpoints only', () {
       for (final host in ['localhost', '127.0.0.2', '[::1]']) {
