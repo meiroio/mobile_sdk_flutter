@@ -1,14 +1,15 @@
 {
   "commits": {
-    "mobile_sdk_android": "101ad550461e287e8bae7a7aba124c8aebe63c33",
-    "mobile_sdk_flutter": "d27c1e58d23b9e137f9321c33c5ea20b646e0561",
-    "mobile_sdk_ios": "c945176f1644e39de00d93878c57032e520b9e71",
-    "mobile_sdk_react_native": "6ceb24937af1bb9c939060dc2ec61b0d113d9af4"
+    "mobile_sdk_android": "21b0752c709ddf494d64f849ea405f31d8e58ceb",
+    "mobile_sdk_flutter": "f6864003b9150b354adb270c913789f1cb257e3d",
+    "mobile_sdk_ios": "1caa8cd00a86f7eafde37c0be2423ebbea3fb01c",
+    "mobile_sdk_react_native": "d84e2b9778d4efcb32d1971c1e8f1d42a462699a"
   },
   "reactNativePins": {
     "android": "3.1.2",
     "ios": "3.1.2",
     "iosXcframeworkSha256": "aab693b5ecd294c0ef811b2d8afc37f8e41b608f4d3ffa914b5cf1df06ee90d0"
   },
+  "rendererSha256": "8f04f9616158bf8778122bd20bb66accf8accced0fbe15e2413335cb6d3c19cf",
   "version": "3.2.0"
 }
