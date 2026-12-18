@@ -12,7 +12,7 @@ Future<void> main() async {
   runApp(const MaterialApp(home: Playground()));
 }
 
-Future<void> initialize() async {
+Future<void> initialize({String activeProfile = 'cz'}) async {
   MeiroConfiguration config(String slug) => MeiroConfiguration(
         endpoint: Uri.parse('$server/collect/$slug'),
         appId: 'playground',
@@ -27,7 +27,7 @@ Future<void> initialize() async {
       );
   await MeiroSdk.initProfiles(
     profiles: {'cz': config('rn-example'), 'sk': config('rn-example-sk')},
-    activeProfile: 'cz',
+    activeProfile: activeProfile,
   );
 }
 

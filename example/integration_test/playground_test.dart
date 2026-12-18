@@ -1,6 +1,7 @@
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:meiro_sdk/meiro_sdk.dart';
@@ -17,9 +18,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       if (find.text('passed').evaluate().isNotEmpty) {
         final identity = MeiroSdk.userId;
+        await tester.pumpWidget(const SizedBox.shrink());
         await MeiroSdk.dispose();
-        await app.initialize();
-        await MeiroSdk.activateProfile('sk');
+        await app.initialize(activeProfile: 'sk');
+        // Start before the next frame and await the initial HTTP request.
+        // Otherwise teardown can close the socket while it is connecting.
+        await MeiroSdk.inAppMessaging!.start();
         expect(MeiroSdk.userId, identity);
         await MeiroSdk.setEnabled(true);
         await app.track('lab_resume');
