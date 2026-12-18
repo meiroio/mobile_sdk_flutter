@@ -137,26 +137,33 @@ void main() {
       });
     }
 
-    test('stale receipts and taps are skipped after token rotation', () async {
-      var offline = true;
-      final delivered = <String>[];
-      await http.runWithClient(() async {
-        await MeiroSdk.initProfiles(profiles: profiles, activeProfile: 'first');
-        for (final type in [MeiroEventType.fcmMessageReceived, MeiroEventType.fcmMessageClick]) {
-          await MeiroSdk.trackInternal(type, {'meiro_profile': 'first'});
-        }
-        expect((await MeiroSdk.getQueueStatus()).pending, greaterThanOrEqualTo(3));
-        await MeiroSdk.setFcmToken('new-token');
-        offline = false;
-        await MeiroSdk.performSync();
-        expect(delivered, [MeiroEventType.fcmTokenRegistered.id]);
-        expect((await MeiroSdk.getQueueStatus()).pending, 0);
-      }, () => MockClient((request) async {
-        if (offline) return http.Response('', 503);
-        delivered.add(jsonDecode(request.body)['event_type'] as String);
-        return http.Response('', 200);
-      }));
-    });
+    for (final change in ['identity reset', 'token rotation']) {
+      test('stale receipts and taps are skipped after $change', () async {
+        var offline = true;
+        final delivered = <String>[];
+        await http.runWithClient(() async {
+          await MeiroSdk.initProfiles(profiles: profiles, activeProfile: 'first');
+          for (final type in [MeiroEventType.fcmMessageReceived, MeiroEventType.fcmMessageClick]) {
+            await MeiroSdk.trackInternal(type, {'meiro_profile': 'first'});
+          }
+          expect((await MeiroSdk.getQueueStatus()).pending, greaterThanOrEqualTo(3));
+          if (change == 'identity reset') {
+            await MeiroSdk.resetIdentity();
+            await MeiroSdk.retryPushRegistration();
+          } else {
+            await MeiroSdk.setFcmToken('new-token');
+          }
+          offline = false;
+          await MeiroSdk.performSync();
+          expect(delivered, [MeiroEventType.fcmTokenRegistered.id]);
+          expect((await MeiroSdk.getQueueStatus()).pending, 0);
+        }, () => MockClient((request) async {
+          if (offline) return http.Response('', 503);
+          delivered.add(jsonDecode(request.body)['event_type'] as String);
+          return http.Response('', 200);
+        }));
+      });
+    }
 
     test('a rejected Firebase token is attempted once per activation',
         () async {

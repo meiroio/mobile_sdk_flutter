@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:meiro_sdk/meiro_sdk.dart';
@@ -12,7 +15,20 @@ void main() {
     await tester.tap(find.text('Run shared checks'));
     for (var i = 0; i < 510; i++) {
       await tester.pump(const Duration(milliseconds: 500));
-      if (find.text('passed').evaluate().isNotEmpty) return;
+      if (find.text('passed').evaluate().isNotEmpty) {
+        final identity = MeiroSdk.userId;
+        await MeiroSdk.dispose();
+        await app.initialize();
+        await MeiroSdk.activateProfile('sk');
+        expect(MeiroSdk.userId, identity);
+        await MeiroSdk.setEnabled(true);
+        await app.track('lab_resume');
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final request = await client.getUrl(Uri.parse('${app.server}/__step'));
+        expect(await (await request.close()).transform(utf8.decoder).join(), 'restored');
+        return;
+      }
       expect(find.textContaining('Failed.'), findsNothing);
     }
     fail('Device checks timed out');

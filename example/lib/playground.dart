@@ -8,10 +8,16 @@ const server = 'http://127.0.0.1:8787';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initialize();
+  runApp(const MaterialApp(home: Playground()));
+}
+
+Future<void> initialize() async {
   MeiroConfiguration config(String slug) => MeiroConfiguration(
         endpoint: Uri.parse('$server/collect/$slug'),
         appId: 'playground',
         initiallyEnabled: false,
+        inAppMessagingEnabled: true,
         pushNotifications:
             const MeiroPushNotificationsConfiguration(pushEnabled: false),
         automaticTrackingOptions: const MeiroAutomaticTrackingOptions(
@@ -23,7 +29,6 @@ Future<void> main() async {
     profiles: {'cz': config('rn-example'), 'sk': config('rn-example-sk')},
     activeProfile: 'cz',
   );
-  runApp(const MaterialApp(home: Playground()));
 }
 
 Future<void> track(String name) => MeiroSdk.trackCustomEvent({'name': name});
@@ -56,6 +61,13 @@ Future<void> runChecks(void Function(String) report) async {
           case 'blank':
             await MeiroSdk.setFcmToken('  ');
           case 'clear':
+            await MeiroSdk.trackScreenView('home');
+            final result = await MeiroSdk.audience.wbs(
+                instanceUrl: Uri.parse(server), segment: 7);
+            if (result.data['segment'] != true ||
+                result.returnedAttributes['tier'] != 'gold') {
+              throw StateError('Unexpected audience response');
+            }
             await MeiroSdk.clearFcmToken();
           case 'switch':
             await MeiroSdk.activateProfile('sk');
@@ -116,6 +128,8 @@ class _PlaygroundState extends State<Playground> {
         appBar: AppBar(title: const Text('Meiro Playground')),
         body: ListView(children: [
           ListTile(title: Text(status), subtitle: const Text(server)),
+          MeiroInAppMessageView(placement: 'home_promotion', messaging: MeiroSdk.inAppMessaging),
+          action('Show inline offer', () => MeiroSdk.trackScreenView('home')),
           action('Run shared checks', () => runChecks(report)),
           action('Enable tracking', () => MeiroSdk.setEnabled(true)),
           action('Disable tracking', () => MeiroSdk.setEnabled(false)),
