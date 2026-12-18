@@ -285,7 +285,7 @@ Configure `eventForwarding: MeiroEventForwarding(forward: (name, properties) { /
 
 Foreground events enter the destination's SQLite queue before delivery. Transient failures retry after 30 seconds, doubling up to one hour. Retry deadlines survive restarts. Explicit performSync can bypass local backoff but always honors Retry-After. Only the original destination can drain a queue.
 
-On the first upgrade, start with the original single-backend configuration so the SDK can bind previously unlabelled storage. To switch to named profiles, pass `legacyProfile` to initProfiles with the original backend's profile ID. It inherits the identity and queue. A conflicting assignment is rejected.
+On upgrade, unlabelled queues and identities stay untouched by default. To retain them, call `MeiroSdk.init(configuration: original, adoptLegacyStorage: true)` on the first launch with the verified original backend. A destination that already has separate storage cannot adopt the old queue. To switch to named profiles, pass `legacyProfile` to initProfiles with the original backend's profile ID. It inherits the identity and queue. A conflicting assignment is rejected.
 
 ## Advertising ID
 

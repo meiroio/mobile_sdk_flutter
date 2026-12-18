@@ -45,6 +45,10 @@ void main() {
           lifecycleEventsTracking: false, adIdTracking: false),
     );
     final profiles = {'first': config('first'), 'second': config('second')};
+    await MeiroSdk.init(configuration: profiles['second']!);
+    expect(MeiroSdk.userId, isNot('legacy-user'));
+    expect((await MeiroSdk.getQueueStatus()).pending, 0);
+    await MeiroSdk.dispose();
     await MeiroSdk.initProfiles(profiles: profiles,
         activeProfile: 'second', legacyProfile: 'first');
     expect(MeiroSdk.userId, isNot('legacy-user'));

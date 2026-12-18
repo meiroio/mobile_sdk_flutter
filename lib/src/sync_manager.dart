@@ -243,13 +243,18 @@ class MeiroSyncManager {
     return _database = await _databaseProvider();
   }
 
-  static Future<Database> _openDatabase(String? profile) async {
-    final databasePath = await getDatabasesPath();
-    return openDatabase(
-      p.join(
-        databasePath,
+  static Future<String> _databasePath(String? profile) async => p.join(
+        await getDatabasesPath(),
         profile == null ? 'meiro_events.db' : 'meiro_events_$profile.db',
-      ),
+      );
+
+  /// Checks for a queue without creating or migrating it.
+  static Future<bool> hasQueue(String? profile) async =>
+      databaseExists(await _databasePath(profile));
+
+  static Future<Database> _openDatabase(String? profile) async {
+    return openDatabase(
+      await _databasePath(profile),
       // Each Flutter engine owns its connection; background cleanup must not
       // close the foreground SDK's connection to the same durable queue.
       singleInstance: false,

@@ -52,7 +52,10 @@ class MeiroSdk {
       _requireImpl().inAppMessaging;
 
   /// Initializes the SDK. This must be called once, usually before `runApp`.
+  ///
+  /// Set [adoptLegacyStorage] only for the verified original backend on upgrade.
   static Future<void> init({
+    bool adoptLegacyStorage = false,
     required MeiroConfiguration configuration,
     MeiroLogger? logger,
   }) async {
@@ -66,7 +69,8 @@ class MeiroSdk {
     late final _MeiroSdkImpl impl;
     try {
       impl = _MeiroSdkImpl(configuration, resolvedLogger,
-          profile: await _storageKey(null, configuration, single: true));
+          profile: await _storageKey(null, configuration,
+              initializeSingle: true, adoptLegacy: adoptLegacyStorage));
     } finally {
       _switchingProfile = false;
     }
@@ -115,7 +119,7 @@ class MeiroSdk {
       final notificationSession = MeiroNotificationSession();
       for (final entry in profiles.entries) {
         final key = await _storageKey(entry.key, entry.value,
-            single: entry.key == legacyProfile);
+            adoptLegacy: entry.key == legacyProfile);
         final delivery = _ProfileDelivery(entry.value, resolvedLogger, key,
             await MeiroPreferences.create(profile: key), notificationSession);
         _profileDeliveries[entry.key] = delivery;
@@ -193,17 +197,36 @@ class MeiroSdk {
 
   // The old database has no suffix. Bind it once, including across restarts.
   static Future<String?> _storageKey(String? id, MeiroConfiguration config,
-      {bool single = false}) async {
+      {bool initializeSingle = false, bool adoptLegacy = false}) async {
     final prefs = await SharedPreferences.getInstance();
     const owner = 'io.meiro.sdk.original_destination';
     const migration = 'io.meiro.sdk.legacy_profile';
     final destination = _profileStorageKey(null, config);
     final named = _profileStorageKey(id, config);
-    if (id != null && single) {
+    final original = prefs.getString(owner);
+    if (adoptLegacy && original != null && original != destination) {
+      throw StateError('Legacy storage belongs to another destination.');
+    }
+    if (initializeSingle && original == null) {
+      // A pre-upgrade queue can survive even if preferences were cleared.
+      if (prefs.containsKey('io.meiro.sdk.user_uuid.$destination') ||
+          await MeiroSyncManager.hasQueue(destination)) {
+        if (adoptLegacy) {
+          throw StateError('Destination already has separate storage.');
+        }
+        return destination;
+      }
+      if (!adoptLegacy &&
+          (prefs.containsKey('io.meiro.sdk.user_uuid') ||
+              await MeiroSyncManager.hasQueue(null))) {
+        return destination;
+      }
+    }
+    if (id != null && adoptLegacy) {
       final previous = prefs.getString(migration);
       if ((previous != null && previous != named) ||
-          (prefs.containsKey(owner) && prefs.getString(owner) != destination) ||
-          prefs.containsKey('io.meiro.sdk.user_uuid.$named')) {
+          prefs.containsKey('io.meiro.sdk.user_uuid.$named') ||
+          await MeiroSyncManager.hasQueue(named)) {
         throw StateError('Legacy profile conflicts with existing storage.');
       }
       if (!await prefs.setString(migration, named)) {
@@ -211,7 +234,7 @@ class MeiroSdk {
       }
     }
     if (id != null && prefs.getString(migration) != named) return named;
-    if (!prefs.containsKey(owner) && single &&
+    if (original == null && (initializeSingle || adoptLegacy) &&
         !await prefs.setString(owner, destination)) {
       throw StateError('Cannot bind the original queue.');
     }

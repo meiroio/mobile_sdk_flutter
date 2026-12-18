@@ -426,6 +426,47 @@ void main() {
     }));
   });
 
+  test('unassigned identity requires an explicit original destination', () async {
+    SharedPreferences.setMockInitialValues({'io.meiro.sdk.user_uuid': 'legacy'});
+    final second = configuration('second');
+    await MeiroSdk.init(configuration: second);
+    final otherUser = MeiroSdk.userId;
+    expect(otherUser, isNot('legacy'));
+    await MeiroSdk.dispose();
+    await MeiroSdk.init(configuration: second);
+    expect(MeiroSdk.userId, otherUser);
+    await MeiroSdk.dispose();
+    await MeiroSdk.init(configuration: configuration('first'), adoptLegacyStorage: true);
+    expect(MeiroSdk.userId, 'legacy');
+    await MeiroSdk.dispose();
+    await expectLater(MeiroSdk.init(configuration: second, adoptLegacyStorage: true),
+        throwsStateError);
+  });
+
+  test('a queue without preferences stays offline until explicitly adopted', () async {
+    final hosts = <String>[];
+    var offline = true;
+    final first = configuration('first');
+    await http.runWithClient(() async {
+      await MeiroSdk.init(configuration: first);
+      await MeiroSdk.trackCustomEvent({'name': 'legacy'});
+      await MeiroSdk.dispose();
+      SharedPreferences.setMockInitialValues({});
+      offline = false;
+      await MeiroSdk.init(configuration: configuration('second'));
+      await MeiroSdk.performSync();
+      expect(hosts, isEmpty);
+      await MeiroSdk.dispose();
+      await MeiroSdk.init(configuration: first, adoptLegacyStorage: true);
+      await MeiroSdk.performSync();
+      expect(hosts, ['first.example.com']);
+    }, () => MockClient((request) async {
+      if (offline) return http.Response('', 503);
+      hosts.add(request.url.host);
+      return http.Response('', 200);
+    }));
+  });
+
   test('only the original backend can adopt its identity and pending queue', () async {
     final hosts = <String>[];
     var offline = true;
@@ -768,6 +809,8 @@ class _MemorySqlite {
     switch (call.method) {
       case 'getDatabasesPath':
         return '/test';
+      case 'databaseExists':
+        return _files.containsKey(arguments!['path']);
       case 'openDatabase':
         final id = ++_nextConnectionId;
         _connections[id] =
