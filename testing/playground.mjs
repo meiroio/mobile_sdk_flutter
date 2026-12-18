@@ -19,6 +19,14 @@ export function playground() {
     const token = value.firebase?.registration_token;
     const user = value.user_id;
     const name = value.event_data?.name;
+    if (value.event_type === 'in_app_message_impression' && phase === 'inline') {
+      const offer = value.event_data;
+      if (user !== owner || path !== '/collect/rn-example' ||
+          offer?.message_id !== '11111111-1111-4111-8111-111111111111' ||
+          offer.format !== 'inline' || offer.placement !== 'home_promotion') return fail();
+      advance('register');
+      return 200;
+    }
     if (value.event_type === 'fcm_registration_token_registered') {
       if (!token?.trim() || path !== '/api/channels/push/events') return fail();
       if (token === 'playground-offline') {
@@ -54,7 +62,7 @@ export function playground() {
     const count = (attempts.get(step) ?? 0) + 1;
     attempts.set(step, count);
     switch (step) {
-      case 'consent': advance('register'); break;
+      case 'consent': advance('inline'); break;
       case 'blank': advance('offline'); break;
       case 'clear': advance('reject'); break;
       case 'reject': advance('retry'); return 400;

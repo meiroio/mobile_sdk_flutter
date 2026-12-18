@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## Unreleased
 
+- Scope notification IDs and taps to their profile and respect the receiving profile’s advertising ID setting.
+
 - Require an explicit original backend to adopt unlabelled identities and queues on upgrade.
 
 - Resolve the advertising ID when consent is granted after startup.

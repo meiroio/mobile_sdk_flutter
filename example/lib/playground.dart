@@ -60,8 +60,9 @@ Future<void> runChecks(void Function(String) report) async {
             await MeiroSdk.setFcmToken('playground-offline');
           case 'blank':
             await MeiroSdk.setFcmToken('  ');
-          case 'clear':
+          case 'inline':
             await MeiroSdk.trackScreenView('home');
+          case 'clear':
             final result = await MeiroSdk.audience.wbs(
                 instanceUrl: Uri.parse(server), segment: 7);
             if (result.data['segment'] != true ||
@@ -80,7 +81,7 @@ Future<void> runChecks(void Function(String) report) async {
           default:
             throw StateError('Playground check failed');
         }
-        if (step != 'register' && step != 'offline') {
+        if (step != 'inline' && step != 'register' && step != 'offline') {
           await track('lab_$step');
         }
       }

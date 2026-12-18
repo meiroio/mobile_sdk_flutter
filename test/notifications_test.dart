@@ -49,6 +49,24 @@ void main() {
 
   tearDown(() => notifications.dispose());
 
+  test('equal message IDs are scoped to the owning profile', () async {
+    await notifications.init(background: true);
+    for (final profile in ['cz', 'sk', 'sk']) {
+      final push = RemoteMessage(
+        messageId: message.messageId,
+        data: {...message.data, 'meiro_profile': profile},
+      );
+      await notifications.show(push);
+      await notifications.trackClick(MeiroNotificationData.fromRemoteMessage(push));
+    }
+    expect(local.ids[0], isNot(local.ids[1]));
+    expect(local.ids[1], local.ids[2]);
+    expect(events.where((event) => event == MeiroEventType.fcmMessageClick),
+        hasLength(2));
+    expect(properties.map((data) => data['meiro_profile']),
+        ['cz', 'cz', 'sk', 'sk', 'sk']);
+  });
+
   test(
       'background data-only message displays and reports without Firebase hooks',
       () async {
@@ -246,6 +264,7 @@ class FakeMessaging extends Fake implements FirebaseMessaging {
 
 class FakeLocalNotifications extends Fake
     implements FlutterLocalNotificationsPlugin {
+  final List<int> ids = [];
   final List<String?> titles = [];
   InitializationSettings? settings;
   NotificationAppLaunchDetails? launch;
@@ -273,6 +292,7 @@ class FakeLocalNotifications extends Fake
   Future<void> show(int id, String? title, String? body,
       NotificationDetails? notificationDetails,
       {String? payload}) async {
+    ids.add(id);
     titles.add(title);
   }
 }

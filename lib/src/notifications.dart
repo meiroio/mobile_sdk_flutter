@@ -223,7 +223,7 @@ class MeiroNotificationData {
 /// Launch and tap state shared by the profiles of one SDK initialization.
 class MeiroNotificationSession {
   bool _launchHandled = false;
-  String? _lastClickedGoogleMessageId;
+  (String?, String)? _lastClick;
 }
 
 /// Meiro push notification handling.
@@ -367,8 +367,9 @@ class MeiroNotifications {
   /// Tracks a notification click and performs the configured action.
   Future<void> trackClick(MeiroNotificationData data) async {
     if (data.googleMessageId.isNotEmpty) {
-      if (_session._lastClickedGoogleMessageId == data.googleMessageId) return;
-      _session._lastClickedGoogleMessageId = data.googleMessageId;
+      final click = (data.payload['meiro_profile'], data.googleMessageId);
+      if (_session._lastClick == click) return;
+      _session._lastClick = click;
     }
     await _eventTracker(
       MeiroEventType.fcmMessageClick,
@@ -393,8 +394,9 @@ class MeiroNotifications {
 
   Future<void> _display(MeiroNotificationData data) async {
     final imagePath = await _downloadImage(data.imageUrl);
+    final profile = data.payload['meiro_profile'];
     await _localNotifications.show(
-      data.id.hashCode,
+      profile == null ? data.id.hashCode : jsonEncode([profile, data.id]).hashCode,
       data.title,
       data.body,
       NotificationDetails(

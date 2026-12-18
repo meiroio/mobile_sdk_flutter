@@ -165,6 +165,38 @@ void main() {
       });
     }
 
+    test('inactive profile receipts respect the destination advertising setting', () async {
+      const channel = MethodChannel('advertising_id');
+      messenger.setMockMethodCallHandler(channel, (_) async => 'test-id');
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final reports = <String, Map<String, dynamic>>{};
+      await http.runWithClient(() async {
+        await MeiroSdk.initProfiles(profiles: {
+          ...profiles,
+          'second': profiles['second']!.copyWith(
+            automaticTrackingOptions: const MeiroAutomaticTrackingOptions(
+                lifecycleEventsTracking: false, adIdTracking: true),
+          ),
+        }, activeProfile: 'first');
+        await MeiroSdk.activateProfile('second');
+        for (final profile in ['first', 'second']) {
+          await MeiroSdk.showRemoteMessage(RemoteMessage(data: {
+            'is_meiro_message': 'true',
+            'message_id': 'receipt',
+            'meiro_profile': profile,
+          }));
+        }
+        expect(reports['second.example.com']!['ad_id'], 'test-id');
+        expect(reports['first.example.com']!.containsKey('ad_id'), isFalse);
+      }, () => MockClient((request) async {
+        final body = jsonDecode(request.body);
+        if (body['event_type'] == MeiroEventType.fcmMessageReceived.id) {
+          reports[request.url.host] = body['app'] as Map<String, dynamic>;
+        }
+        return http.Response('', 200);
+      }));
+    });
+
     test('a rejected Firebase token is attempted once per activation',
         () async {
       final registrations = <String>[];
