@@ -61,12 +61,18 @@ Future<void> exerciseMessages(WidgetTester tester) async {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('SDK meets the shared delivery contract', (tester) async {
+  testWidgets('survey submission, session cap and story playback', (tester) async {
     await app.main();
     addTearDown(MeiroSdk.dispose);
     await tester.pumpAndSettle();
     await exerciseMessages(tester);
-    await tester.ensureVisible(find.text('Run shared checks'));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  testWidgets('SDK meets the shared delivery contract', (tester) async {
+    await app.main();
+    addTearDown(MeiroSdk.dispose);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Run shared checks'));
     for (var i = 0; i < 510; i++) {
       await tester.pump(const Duration(milliseconds: 500));
