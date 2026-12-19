@@ -6,10 +6,12 @@ import 'package:meiro_sdk/meiro_sdk.dart';
 
 const server = 'http://127.0.0.1:8787';
 
+final navigator = GlobalKey<NavigatorState>();
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initialize();
-  runApp(const MaterialApp(home: Playground()));
+  runApp(MaterialApp(navigatorKey: navigator, home: const Playground()));
 }
 
 Future<void> initialize({String activeProfile = 'cz'}) async {
@@ -18,6 +20,7 @@ Future<void> initialize({String activeProfile = 'cz'}) async {
         appId: 'playground',
         initiallyEnabled: false,
         inAppMessagingEnabled: true,
+        navigatorKey: navigator,
         pushNotifications:
             const MeiroPushNotificationsConfiguration(pushEnabled: false),
         automaticTrackingOptions: const MeiroAutomaticTrackingOptions(
@@ -130,6 +133,9 @@ class _PlaygroundState extends State<Playground> {
         body: ListView(children: [
           ListTile(title: Text(status), subtitle: const Text(server)),
           MeiroInAppMessageView(placement: 'home_promotion', messaging: MeiroSdk.inAppMessaging),
+          MeiroInAppMessageView(placement: 'playground_stories', messaging: MeiroSdk.inAppMessaging),
+          action('Survey / cap', () => track('playground_survey')),
+          action('Stories', () => track('playground_stories')),
           action('Show inline offer', () => MeiroSdk.trackScreenView('home')),
           action('Run shared checks', () => runChecks(report)),
           action('Enable tracking', () => MeiroSdk.setEnabled(true)),

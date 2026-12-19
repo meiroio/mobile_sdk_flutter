@@ -1,6 +1,31 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
+// A second survey trigger must select the lower-priority message in the same session.
+const uuid = n => n.toString().repeat(8) + '-1111-4111-8111-111111111111';
+export function interactionMessages(port = 8787) {
+  const image = {assetId: uuid(8), version: 1, url: 'http://127.0.0.1:' + port + '/__cover.png'};
+  const common = {
+    version: 1, format: 'modal', contentHtml: '', priority: 1,
+    trigger: {type: 'event', name: 'playground_survey', delaySeconds: 0},
+    frequencyCap: {limit: 1, period: 'session'},
+    conditions: {mode: 'all', rules: []}, requiredProfileAttributes: [],
+    usesProfile: false, isEnabled: true
+  };
+  return [
+    {...common, id: uuid(4), surveyId: uuid(9), survey: {
+      id: uuid(9), name: 'Playground', version: 1, successMessage: 'Answer received',
+      steps: [{id: 'first', questions: [{id: 'choice', key: 'choice', type: 'single_choice',
+        label: 'Choose Demo', required: true, options: [{key: 'demo', label: 'Demo'}]}]}]
+    }},
+    {...common, id: uuid(5), priority: 0, contentHtml: '<button data-mpt-close>Session cap reached</button>'},
+    {...common, id: uuid(6), format: 'inline', placement: 'playground_stories',
+      trigger: {type: 'event', name: 'playground_stories', delaySeconds: 0},
+      storyCollection: {groups: [{id: uuid(7), title: 'Demo story', cover: image,
+        stories: [{id: uuid(3), image, accessibilityLabel: 'Demo', durationSeconds: 3}]}]}}
+  ];
+}
+
 // Single device per loopback server. Store comparisons in memory, never print payloads.
 export function playground() {
   let phase = 'idle', owner, second, replacement, failedAt;
@@ -14,7 +39,30 @@ export function playground() {
     advance('failed');
     return 400;
   }
+  const interactions = new Set();
+  let participant;
   function event(path, value) {
+    const data = value.event_data;
+    const id = data?.message_id;
+    if ([uuid(4), uuid(5), uuid(6)].includes(id)) {
+      const key = JSON.stringify([path, value.user_id, value.session_id]);
+      participant ??= key;
+      if (!value.user_id || !value.session_id || participant !== key) interactions.add('failed');
+      if (value.event_type === 'in_app_message_impression') {
+        if (id === uuid(4) && interactions.has('survey')) interactions.add('failed');
+        if (id === uuid(4)) interactions.add('survey');
+        if (id === uuid(5) && interactions.has('answer')) interactions.add('cap');
+      }
+      if (id === uuid(4) && value.event_type === 'survey_answer' && interactions.has('survey') &&
+          data.survey_id === uuid(9) && data.answers?.[0]?.question_key === 'choice' &&
+          data.answers[0].answer_string === 'demo') interactions.add('answer');
+      if (id === uuid(6) && value.event_type === 'in_app_story_group_open' &&
+          data.group_id === uuid(7)) interactions.add('open');
+      if (id === uuid(6) && value.event_type === 'in_app_story_view' &&
+          data.story_id === uuid(3)) interactions.add('view');
+      if (id === uuid(6) && value.event_type === 'in_app_story_complete' &&
+          data.story_id === uuid(3)) interactions.add('complete');
+    }
     if (phase === 'idle') return 200;
     const token = value.firebase?.registration_token;
     const user = value.user_id;
@@ -96,6 +144,16 @@ export function playground() {
   return {
     event,
     control(path, res) {
+      if (path === '/__cover.png') {
+        res.writeHead(200, {'Content-Type': 'image/png'});
+        res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+        return true;
+      }
+      if (path === '/__interactions') {
+        res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
+        res.end(JSON.stringify([...interactions]));
+        return true;
+      }
       if (!['/__start', '/__step'].includes(path)) return false;
       if (path === '/__start') {
         attempts.clear();
@@ -133,7 +191,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         usesProfile: false, isEnabled: true
       };
       const result = url.pathname.endsWith('/frequency')
-        ? {decision: 'notEnforced', committed: true} : {schemaVersion: 2, messages: [message]};
+        ? {decision: 'notEnforced', committed: true} : {schemaVersion: 2, messages: [message, ...interactionMessages()]};
       res.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify(result));
       return;
     }

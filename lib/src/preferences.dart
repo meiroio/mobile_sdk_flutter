@@ -113,13 +113,13 @@ class MeiroPreferences {
             (isFirebaseInstallationId ? 'fid' : null);
   }
 
-  /// Acknowledgements are scoped to this backend and survive restarts.
-  bool hasRegistration(Map<String, Object?> event) =>
+  /// Success and permanent rejection both suppress automatic resubmission.
+  bool hasRegistrationOutcome(Map<String, Object?> event) =>
       _sharedPreferences.getString(_profileKey('io.meiro.sdk.registration')) ==
       registrationKey(event);
 
-  /// Records a successful delivery for the current profile.
-  Future<void> acknowledgeRegistration(Map<String, Object?> event) async {
+  /// Remember only a fingerprint for this profile, never a rejected payload.
+  Future<void> recordRegistrationOutcome(Map<String, Object?> event) async {
     if (!isCurrentRegistration(event)) return;
     await _sharedPreferences.setString(
         _profileKey('io.meiro.sdk.registration'), registrationKey(event));
@@ -129,6 +129,9 @@ class MeiroPreferences {
   Future<void> forgetRegistration() async {
     await _sharedPreferences.remove(_profileKey('io.meiro.sdk.registration'));
   }
+
+  /// Background Firebase callbacks update retry deadlines in another isolate.
+  Future<void> refreshDeliveryState() => _sharedPreferences.reload();
 
   /// Retry state belongs to this queue, including after process restart.
   ({int attempt, int due, int server}) get retry {

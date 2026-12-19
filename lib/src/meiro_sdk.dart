@@ -820,7 +820,7 @@ class _MeiroSdkImpl with WidgetsBindingObserver {
     final queue = target?.queue ?? _syncManager!;
     final payload = event.toPayload();
     final registration = type == MeiroEventType.fcmTokenRegistered;
-    if (registration && preferences.hasRegistration(payload)) return;
+    if (registration && preferences.hasRegistrationOutcome(payload)) return;
     await queue.savePayload(payload);
     _forward(destination, type, payload);
     if (!registration) session.eventSent();

@@ -330,9 +330,9 @@ flutter test
 
 ## Backend profiles
 
-Use MeiroSdk.initProfiles with a map of profile IDs to MeiroConfiguration objects and an activeProfile ID. Await MeiroSdk.activateProfile to switch. Each profile has its own identity and offline queue. Pending events drain for both active and inactive profiles, only to the backend that created them. Existing single-backend installs continue to use their existing queue through MeiroSdk.init.
+Use MeiroSdk.initProfiles with a map of profile IDs to MeiroConfiguration objects and an activeProfile ID. Await MeiroSdk.activateProfile to switch. Each profile has its own identity and offline queue. Pending events drain for both active and inactive profiles, only to the backend that created them. For an existing unlabelled single-backend queue, follow the explicit adoption instructions above before first initialization.
 
-For named profiles, include the owning profile ID as `meiro_profile` in the push data. Receipts and clicks use that profile’s saved identity and queue. Missing or unknown owners skip tracking. An acknowledged registration is reused until its user, token or registration type changes.
+For named profiles, include the owning profile ID as `meiro_profile` in the push data. Receipts and clicks use that profile’s saved identity and queue. Missing or unknown owners skip tracking. After success or permanent rejection, automatic submission stops for the same user, token and registration type. Call `MeiroSdk.retryPushRegistration()` to explicitly retry.
 
 If the app handles Firebase messages in a background isolate, pass the matching configuration and profileId to MeiroSdk.handleBackgroundMessage. Enable usesFirebaseInstallationId in the push configuration and call MeiroSdk.setFirebaseInstallationId when Firebase registers the app by installation ID, or use MeiroSdk.setFcmToken for a legacy FCM token. MeiroSdk.clearFcmToken clears the stored token and invalidates pending registrations. After resetting identity, supply the token or installation ID again to register the new identity.
 

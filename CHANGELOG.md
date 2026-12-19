@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## Unreleased
 
+- Start story playback after the player is ready.
+- Suppress repeated permanent registration failures and respect retry deadlines set by background delivery.
+
 - Scope notification IDs and taps to their profile and respect the receiving profile’s advertising ID setting.
 
 - Require an explicit original backend to adopt unlabelled identities and queues on upgrade.

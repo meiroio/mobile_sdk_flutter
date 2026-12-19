@@ -122,6 +122,8 @@ void main() {
           expect(attempts, [token]);
           if (!rotated) {
             await MeiroSdk.setFcmToken('saved');
+            expect(attempts, ['saved']);
+            await MeiroSdk.retryPushRegistration();
             expect(attempts, ['saved', 'saved']);
           }
         },
@@ -197,12 +199,13 @@ void main() {
       }));
     });
 
-    test('a rejected Firebase token is attempted once per activation',
+    test('a rejected Firebase token stays suppressed across profile switches',
         () async {
       final registrations = <String>[];
       await http.runWithClient(() async {
         await MeiroSdk.initProfiles(profiles: profiles, activeProfile: 'first');
         await MeiroSdk.activateProfile('second');
+        await MeiroSdk.activateProfile('first');
         expect(registrations, ['first.example.com', 'second.example.com']);
       },
           () => MockClient((request) async {
@@ -530,6 +533,40 @@ void main() {
     }));
   });
 
+  test('a running queue reloads the background server deadline', () async {
+    final foreground = await MeiroPreferences.create();
+    var now = DateTime.utc(2026);
+    final deadline = now.add(const Duration(minutes: 2));
+    var calls = 0;
+    final api = MeiroEventsApi(endpoint: configuration('first').endpoint,
+        client: MockClient((_) async {
+          calls++;
+          return http.Response('', 200);
+        }));
+    final queue = MeiroSyncManager(api: api, registrationStore: foreground,
+        logger: const MeiroConsoleLogger(enabled: false), clock: () => now);
+    try {
+      await queue.init();
+      queue.startDelivery();
+      await queue.savePayload({'event_type': 'event_custom'});
+      // A second preferences instance has its own cache, like a Firebase isolate.
+      SharedPreferences.setMockInitialValues({});
+      final background = await MeiroPreferences.create();
+      final due = deadline.millisecondsSinceEpoch;
+      await background.setRetry(1, due, due);
+      expect(foreground.retry.server, 0);
+      await queue.sync();
+      await queue.sync(manual: true);
+      expect(calls, 0);
+      now = deadline;
+      await queue.sync();
+      expect(calls, 1);
+    } finally {
+      await queue.dispose();
+      api.close();
+    }
+  });
+
   test('server cooldown blocks manual retry and fresh events across restart', () async {
     var calls = 0;
     await http.runWithClient(() async {
@@ -763,9 +800,16 @@ void main() {
         await MeiroSdk.performSync();
         expect(requests,
             [MeiroEventType.fcmTokenRegistered.id, MeiroEventType.custom.id]);
-        // A later explicit registration must still be allowed.
+        await MeiroSdk.dispose();
+        await initialize();
         await MeiroSdk.setFcmToken('token');
+        expect(requests.length, 2);
+        await MeiroSdk.retryPushRegistration();
         expect(requests.length, 3);
+        await MeiroSdk.resetIdentity();
+        await MeiroSdk.setFcmToken('token');
+        await MeiroSdk.setFcmToken('new-token');
+        expect(requests.length, 5);
       },
           () => MockClient((request) async {
                 if (offline) return http.Response('', 503);

@@ -149,6 +149,8 @@ class MeiroSyncManager {
   /// Sends pending events. Retain only the outcome for terminal failures.
   Future<void> sync({bool manual = false}) async {
     if (_connectivitySubscription == null || _disposed || !_canSync()) return;
+    await registrationStore.refreshDeliveryState();
+    if (_disposed || !_canSync()) return;
     final retry = registrationStore.retry;
     if ((manual ? retry.server : retry.due) > _clock().millisecondsSinceEpoch) {
       _schedule(retry.due);
@@ -190,7 +192,7 @@ class MeiroSyncManager {
         final current = registrationStore.isCurrentRegistration(event);
         if ((push && !current) ||
             (registration &&
-                (registrationStore.hasRegistration(event) ||
+                (registrationStore.hasRegistrationOutcome(event) ||
                     !attempted.add(registrationStore.registrationKey(event))))) {
           await database.delete(_tableName, where: 'id = ?', whereArgs: [id]);
           continue;
@@ -206,12 +208,15 @@ class MeiroSyncManager {
         try {
           await _api.sendPayload(event);
           if (registration) {
-            await registrationStore.acknowledgeRegistration(event);
+            await registrationStore.recordRegistrationOutcome(event);
           }
         } on MeiroApiException catch (error) {
           if (error.retryable) {
             await deferDelivery(error);
             return;
+          }
+          if (registration) {
+            await registrationStore.recordRegistrationOutcome(event);
           }
           await database.update(
             _tableName,
