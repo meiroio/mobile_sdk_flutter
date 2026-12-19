@@ -1,6 +1,6 @@
 name: meiro_sdk
 description: Flutter SDK for collecting mobile events for Meiro Data Platform.
-version: 0.1.0-stage
+version: 3.2.0
 publish_to: none
 homepage: https://github.com/meiroio/mobile_sdk_flutter
 repository: https://github.com/meiroio/mobile_sdk_flutter
@@ -38,6 +38,8 @@ flutter:
     - assets/in_app_runtime.js
 
 dev_dependencies:
+  firebase_core: ^3.15.2
+  firebase_core_platform_interface: ^6.0.3
   flutter_lints: ^5.0.0
   flutter_test:
     sdk: flutter

@@ -3,6 +3,11 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:meiro_sdk/src/configuration.dart';
+import 'package:meiro_sdk/src/event.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:meiro_sdk/src/in_app_message.dart';
 import 'package:meiro_sdk/src/in_app_message_view.dart';
 import 'package:meiro_sdk/src/in_app_messaging.dart';
@@ -55,6 +60,88 @@ Map<String, Object?> _buttons(Map<String, Object?> action) => {
     };
 
 void main() {
+  for (final approved in [true, false]) {
+    testWidgets(
+        'inline display obeys frequency reservation (approved: $approved)',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      final operations = <String>[];
+      final events = <MeiroEventType>[];
+      final identities = <(String, String)>[];
+      final client = MockClient((request) async {
+        if (request.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'schemaVersion': 2,
+                'messages': [
+                  {
+                    ..._message([
+                      _buttons({'type': 'close'})
+                    ]),
+                    'format': 'inline',
+                    'placement': 'home',
+                  }
+                ],
+              }),
+              200);
+        }
+        final operation = jsonDecode(request.body)['operation'] as String;
+        operations.add(operation);
+        return http.Response(
+            jsonEncode(operation == 'commit'
+                ? {'committed': true}
+                : approved
+                    ? {'decision': 'reserved', 'reservationToken': 'lease'}
+                    : {'decision': 'denied'}),
+            200);
+      });
+      final endpoint = Uri.parse('https://pipes.example/collect/mobile');
+      final messaging = MeiroInAppMessaging(
+        store: MeiroInAppStore(
+            endpoint: endpoint, preferences: preferences, client: client),
+        configuration: MeiroConfiguration(endpoint: endpoint, appId: 'app'),
+        appVersion: '1',
+        userId: () => 'owner',
+        sessionId: () => 'session',
+        emit: (type, data, user, session) async {
+          events.add(type);
+          identities.add((user, session));
+        },
+        logger: const MeiroConsoleLogger(enabled: false),
+      );
+      addTearDown(messaging.dispose);
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: Column(children: [
+        MeiroInAppMessageView(placement: 'home', messaging: messaging),
+      ]))));
+      await messaging.start();
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      if (approved) {
+        expect(operations, ['reserve', 'commit']);
+        expect(events, [MeiroEventType.inAppMessageImpression]);
+        await tester.tap(find.text('Continue'));
+        await tester.pumpAndSettle();
+        expect(events, [
+          MeiroEventType.inAppMessageImpression,
+          MeiroEventType.inAppMessageClick,
+          MeiroEventType.inAppMessageClose
+        ]);
+        expect(identities, everyElement(('owner', 'session')));
+      } else {
+        expect(operations, ['reserve']);
+        expect(events, isEmpty);
+      }
+      expect(find.text('Continue'), findsNothing);
+      await messaging.foreground();
+      await tester.pump();
+      expect(operations.where((item) => item == 'reserve'), hasLength(1));
+    });
+  }
+
   final actions = <String>[];
   final payloads = <String, Map<String, Object?>>{};
 

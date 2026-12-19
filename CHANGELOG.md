@@ -7,6 +7,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## Unreleased
 
+- Start story playback after the player is ready.
+- Suppress repeated permanent registration failures and respect retry deadlines set by background delivery.
+
+- Scope notification IDs and taps to their profile and respect the receiving profile’s advertising ID setting.
+
+- Require an explicit original backend to adopt unlabelled identities and queues on upgrade.
+
+- Resolve the advertising ID when consent is granted after startup.
+- Retain only a redacted outcome for permanent background notification rejections.
+
+- Apply startup consent before tracking, isolate backend queues and support legacy profile adoption.
+- Add event forwarding, scheduled retry with server cooldowns and the shared in-app renderer.
+- Skip stale notification receipts and taps after a token or identity change.
+- Add registration retry, queue counts and cleanup of rejected and expired outcomes.
+
+- Resolve the Firebase token before replaying offline registrations on restart.
+- Avoid duplicate push registrations during startup and prevent profile switches from replaying notification taps.
+- Remove obsolete push tokens from offline events and send duplicate pending registrations only once per sync.
+- Skip obsolete queued registrations and allow the same Firebase token or installation ID to register a new identity.
+- Ignore blank Firebase push tokens and keep any valid token already saved.
+- Allow app integrations to supply a Firebase Installation ID for push registration.
+- Add named backend profiles with separate identities and offline queues.
+- Require HTTPS for event endpoints, with a loopback exception for local tests.
+
+## Unreleased
+
 ### Added
 
 - Pipes v2 in-app messaging for HTML, images, surveys, sticky banners, inline placements, and stories on Android and iOS.

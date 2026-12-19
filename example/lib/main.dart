@@ -53,10 +53,6 @@ Future<void> main() async {
   MeiroSdk.inAppMessaging?.onDiagnostic =
       (message) => debugPrint('[MeiroInApp] $message');
 
-  if (firebaseApp != null) {
-    debugPrint('FCM token: ${await FirebaseMessaging.instance.getToken()}');
-  }
-
   await MeiroSdk.trackCustomEvent({'name': 'App opened'});
 
   runApp(const ExampleApp());

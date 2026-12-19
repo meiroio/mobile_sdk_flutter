@@ -1,6 +1,7 @@
 name: Test
 
 on:
+  workflow_call:
   pull_request:
   push:
     branches:
@@ -11,20 +12,66 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
         with:
-          channel: stable
-
-      - name: Install dependencies
-        run: flutter pub get
-
+          flutter-version: '3.50.3'
+      - name: Verify the shared renderer
+        run: test "$(sha256sum assets/in_app_runtime.js | cut -d ' ' -f 1)" = "$(cat assets/in_app_runtime.sha256)"
+      - run: flutter pub get
       - name: Analyze
-        run: flutter analyze
-
+        run: flutter analyze --no-fatal-infos
       - name: Test
-        run: flutter test
+        run: flutter test --coverage
+      - name: Record Flutter line coverage
+        run: |
+          awk -F '[:,]' '/^DA:/ { total++; if ($3 > 0) covered++ }
+            END { if (!total || 100*covered/total < 73.8) exit 1; printf "Flutter coverage %d/%d lines (%.1f%%)\n", covered, total, 100*covered/total }' coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
 
+  example-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+      - name: Build the Android example
+        working-directory: example
+        run: flutter build apk --debug
+
+      - name: Enable hardware acceleration
+        run: sudo setfacl -m u:"$USER":rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: bash testing/device.sh android
+
+  example-ios:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+      - name: Build the iOS example for the simulator
+        working-directory: example
+        run: flutter build ios --simulator --debug
+
+      - name: Exercise the bundled renderer on iOS
+        working-directory: example
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$device" -b
+          flutter test integration_test/renderer_test.dart -d "$device"
+          cd ..
+          bash testing/device.sh "$device"

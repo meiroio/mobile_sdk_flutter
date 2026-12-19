@@ -52,7 +52,7 @@ class MeiroPlatformInfo {
       version: packageInfo?.version,
       language: configuration.language ??
           PlatformDispatcher.instance.locale.languageCode,
-      adId: _adId,
+      adId: configuration.automaticTrackingOptions.adIdTracking ? _adId : null,
     );
   }
 

@@ -156,6 +156,7 @@ class MeiroNotificationData {
       _imageKey: imageUrl ?? '',
       ...payload.map((key, value) {
         try {
+          if (key == 'meiro_profile') return MapEntry(key, value);
           return MapEntry(key, jsonDecode(value) as Object?);
         } catch (_) {
           return MapEntry(key, value);
@@ -183,18 +184,15 @@ class MeiroNotificationData {
     final payload = ((json['payload'] as Map?) ?? const {}).map<String, String>(
       (key, value) => MapEntry(key.toString(), value.toString()),
     );
-    return MeiroNotificationData.fromMap(
-      <String, dynamic>{
-        _messageIdKey: json[_messageIdKey],
-        _titleKey: json[_titleKey],
-        _bodyKey: json[_bodyKey],
-        _imageKey: json[_imageKey],
-        _actionKey: json[_actionKey],
-        _urlKey: json[_urlKey],
-        ...payload,
-      },
-      googleMessageId: json['google_message_id']?.toString() ?? '',
-    );
+    return MeiroNotificationData.fromMap(<String, dynamic>{
+      _messageIdKey: json[_messageIdKey],
+      _titleKey: json[_titleKey],
+      _bodyKey: json[_bodyKey],
+      _imageKey: json[_imageKey],
+      _actionKey: json[_actionKey],
+      _urlKey: json[_urlKey],
+      ...payload,
+    }, googleMessageId: json['google_message_id']?.toString() ?? '');
   }
 
   static const _messageIdKey = 'message_id';
@@ -222,6 +220,12 @@ class MeiroNotificationData {
   };
 }
 
+/// Launch and tap state shared by the profiles of one SDK initialization.
+class MeiroNotificationSession {
+  bool _launchHandled = false;
+  (String?, String)? _lastClick;
+}
+
 /// Meiro push notification handling.
 class MeiroNotifications {
   /// Creates Meiro notification handling.
@@ -232,13 +236,17 @@ class MeiroNotifications {
     FirebaseMessaging? firebaseMessaging,
     http.Client? httpClient,
     Future<void> Function(MeiroEventType, Map<String, Object?>)? eventTracker,
+    Future<void> Function(String)? tokenUpdated,
+    MeiroNotificationSession? session,
   })  : _configuration = configuration,
         _logger = logger,
         _localNotifications =
             localNotifications ?? FlutterLocalNotificationsPlugin(),
         _firebaseMessagingOverride = firebaseMessaging,
         _httpClient = httpClient ?? http.Client(),
-        _eventTracker = eventTracker ?? MeiroSdk.trackInternal;
+        _eventTracker = eventTracker ?? MeiroSdk.trackInternal,
+        _tokenUpdated = tokenUpdated ?? MeiroSdk.setFcmToken,
+        _session = session ?? MeiroNotificationSession();
 
   final MeiroPushNotificationsConfiguration _configuration;
   final MeiroLogger _logger;
@@ -250,8 +258,9 @@ class MeiroNotifications {
   final http.Client _httpClient;
   final Future<void> Function(MeiroEventType, Map<String, Object?>)
       _eventTracker;
+  final Future<void> Function(String) _tokenUpdated;
+  final MeiroNotificationSession _session;
   bool _background = false;
-  String? _lastClickedGoogleMessageId;
 
   StreamSubscription<RemoteMessage>? _messageSubscription;
   StreamSubscription<String>? _tokenSubscription;
@@ -287,10 +296,16 @@ class MeiroNotifications {
       return;
     }
 
-    final launch = await _localNotifications.getNotificationAppLaunchDetails();
-    if (launch?.didNotificationLaunchApp ?? false) {
-      await _trackLocalNotificationPayload(
-          launch?.notificationResponse?.payload);
+    final handleLaunch = !_session._launchHandled;
+    if (handleLaunch) {
+      final launch =
+          await _localNotifications.getNotificationAppLaunchDetails();
+      _session._launchHandled = true;
+      if (launch?.didNotificationLaunchApp ?? false) {
+        await _trackLocalNotificationPayload(
+          launch?.notificationResponse?.payload,
+        );
+      }
     }
 
     _messageSubscription = FirebaseMessaging.onMessage.listen((message) {
@@ -298,21 +313,25 @@ class MeiroNotifications {
         unawaited(show(message));
       }
     });
-    _openedSubscription =
-        FirebaseMessaging.onMessageOpenedApp.listen((message) {
+    _openedSubscription = FirebaseMessaging.onMessageOpenedApp.listen((
+      message,
+    ) {
       if (isMeiroMessage(message)) {
         unawaited(trackClick(MeiroNotificationData.fromRemoteMessage(message)));
       }
     });
-    _tokenSubscription = _firebaseMessaging.onTokenRefresh.listen((token) {
-      unawaited(MeiroSdk.setFcmToken(token));
-    });
+    if (!_configuration.usesFirebaseInstallationId) {
+      _tokenSubscription = _firebaseMessaging.onTokenRefresh.listen((token) {
+        unawaited(_tokenUpdated(token));
+      });
 
-    final initialToken = await _firebaseMessaging.getToken();
-    if (initialToken != null) {
-      await MeiroSdk.setFcmToken(initialToken);
+      final initialToken = await _firebaseMessaging.getToken();
+      if (initialToken != null) {
+        await _tokenUpdated(initialToken);
+      }
     }
 
+    if (!handleLaunch) return;
     final initialMessage = await _firebaseMessaging.getInitialMessage();
     if (initialMessage != null && isMeiroMessage(initialMessage)) {
       await trackClick(MeiroNotificationData.fromRemoteMessage(initialMessage));
@@ -348,8 +367,9 @@ class MeiroNotifications {
   /// Tracks a notification click and performs the configured action.
   Future<void> trackClick(MeiroNotificationData data) async {
     if (data.googleMessageId.isNotEmpty) {
-      if (_lastClickedGoogleMessageId == data.googleMessageId) return;
-      _lastClickedGoogleMessageId = data.googleMessageId;
+      final click = (data.payload['meiro_profile'], data.googleMessageId);
+      if (_session._lastClick == click) return;
+      _session._lastClick = click;
     }
     await _eventTracker(
       MeiroEventType.fcmMessageClick,
@@ -374,8 +394,9 @@ class MeiroNotifications {
 
   Future<void> _display(MeiroNotificationData data) async {
     final imagePath = await _downloadImage(data.imageUrl);
+    final profile = data.payload['meiro_profile'];
     await _localNotifications.show(
-      data.id.hashCode,
+      profile == null ? data.id.hashCode : jsonEncode([profile, data.id]).hashCode,
       data.title,
       data.body,
       NotificationDetails(
@@ -435,8 +456,10 @@ class MeiroNotifications {
       final extension =
           p.extension(uri.path).isEmpty ? '.jpg' : p.extension(uri.path);
       final file = File(
-        p.join(directory.path,
-            'meiro_push_${DateTime.now().microsecondsSinceEpoch}$extension'),
+        p.join(
+          directory.path,
+          'meiro_push_${DateTime.now().microsecondsSinceEpoch}$extension',
+        ),
       );
       await file.writeAsBytes(response.bodyBytes);
       return file.path;

@@ -7,6 +7,8 @@ class MeiroConfiguration {
     required this.endpoint,
     required this.appId,
     this.debugMode = false,
+    this.initiallyEnabled,
+    this.eventForwarding,
     this.pushNotifications = const MeiroPushNotificationsConfiguration(),
     this.automaticTrackingOptions = const MeiroAutomaticTrackingOptions(),
     this.language,
@@ -20,6 +22,12 @@ class MeiroConfiguration {
 
   /// Application ID. When Firebase is used, pass the Firebase app id.
   final String appId;
+
+  /// Override persisted tracking consent before startup. Null restores consent.
+  final bool? initiallyEnabled;
+
+  /// Optional forwarding of accepted events to another SDK.
+  final MeiroEventForwarding? eventForwarding;
 
   /// Enables verbose SDK logging.
   final bool debugMode;
@@ -47,6 +55,8 @@ class MeiroConfiguration {
     Uri? endpoint,
     String? appId,
     bool? debugMode,
+    bool? initiallyEnabled,
+    MeiroEventForwarding? eventForwarding,
     MeiroPushNotificationsConfiguration? pushNotifications,
     MeiroAutomaticTrackingOptions? automaticTrackingOptions,
     String? language,
@@ -58,6 +68,8 @@ class MeiroConfiguration {
       endpoint: endpoint ?? this.endpoint,
       appId: appId ?? this.appId,
       debugMode: debugMode ?? this.debugMode,
+      initiallyEnabled: initiallyEnabled ?? this.initiallyEnabled,
+      eventForwarding: eventForwarding ?? this.eventForwarding,
       pushNotifications: pushNotifications ?? this.pushNotifications,
       automaticTrackingOptions:
           automaticTrackingOptions ?? this.automaticTrackingOptions,
@@ -105,6 +117,7 @@ class MeiroPushNotificationsConfiguration {
   /// Creates push notification configuration.
   const MeiroPushNotificationsConfiguration({
     this.pushEnabled = true,
+    this.usesFirebaseInstallationId = false,
     this.accentColor,
     this.channelName = 'Meiro',
     this.channelDescription = 'Notifications',
@@ -114,6 +127,9 @@ class MeiroPushNotificationsConfiguration {
 
   /// Whether Meiro push handling is enabled.
   final bool pushEnabled;
+
+  /// Disables legacy token retrieval when the app supplies installation IDs.
+  final bool usesFirebaseInstallationId;
 
   /// Accent color for Android notifications.
   final Color? accentColor;
@@ -161,4 +177,31 @@ class MeiroConsoleLogger implements MeiroLogger {
       print(stackTrace);
     }
   }
+}
+
+/// Forwards event properties without the SDK identity or Firebase envelope.
+class MeiroEventForwarding {
+  /// Configures the receiving callback and filters.
+  const MeiroEventForwarding({
+    required this.forward,
+    this.eventNamePrefix = '',
+    this.customEventNameKey = 'name',
+    this.excludedEventTypes = const {},
+    this.excludedCustomEventNames = const {},
+  });
+
+  /// Receives the event name and sanitized properties.
+  final void Function(String, Map<String, Object?>) forward;
+
+  /// Prefix applied after filtering.
+  final String eventNamePrefix;
+
+  /// Property holding a custom event's name.
+  final String customEventNameKey;
+
+  /// Event type IDs to skip.
+  final Set<String> excludedEventTypes;
+
+  /// Unprefixed custom event names to skip.
+  final Set<String> excludedCustomEventNames;
 }

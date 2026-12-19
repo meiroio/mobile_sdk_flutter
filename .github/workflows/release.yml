@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact shared Mobile SDK version (MAJOR.MINOR.PATCH).
+        required: true
+      dry_run:
+        description: Test without tagging or publishing.
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify the shared release record
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git show refs/remotes/origin/sdk-release-plan:active-release.json > "$RUNNER_TEMP/sdk-release-plan.json"
+          jq -e --arg version "$REQUESTED" --arg commit "$GITHUB_SHA" --arg repository "${GITHUB_REPOSITORY#*/}" '
+            .version == $version and .commits[$repository] == $commit and
+            (.commits | keys == ["mobile_sdk_android", "mobile_sdk_flutter", "mobile_sdk_ios", "mobile_sdk_react_native"]) and
+            (.commits | all(.[]; test("^[0-9a-f]{40}$")))
+          ' "$RUNNER_TEMP/sdk-release-plan.json" > /dev/null || {
+            echo "::error::This version and source commit do not match the shared Mobile SDK release record."
+            exit 1
+          }
+
+      - name: Validate release version and commit
+        env:
+          REQUESTED: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $REQUESTED =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          grep -Fx "version: $REQUESTED" pubspec.yaml
+          if git show-ref --verify --quiet "refs/tags/$REQUESTED"; then
+            [[ $(git rev-list -n1 "$REQUESTED") == "$GITHUB_SHA" ]]
+          else
+            latest=$(git tag --list | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+            if [[ -n $latest && $(printf '%s\n' "$latest" "$REQUESTED" | sort -V | tail -1) != "$REQUESTED" ]]; then
+              echo "Version must be newer than $latest"
+              exit 1
+            fi
+          fi
+          if [[ $DRY_RUN == true ]]; then exit 0; fi
+          [[ $GITHUB_REF == refs/heads/main ]]
+          if ! git show-ref --verify --quiet "refs/tags/$REQUESTED"; then
+            git -c user.name=MeiroBot -c user.email=hello@meiro.io tag -a "$REQUESTED" -m "Release $REQUESTED" "$GITHUB_SHA"
+            git push origin "refs/tags/$REQUESTED"
+          fi
+          gh release view "$REQUESTED" >/dev/null 2>&1 ||
+            gh release create "$REQUESTED" --verify-tag --generate-notes --title "$REQUESTED"

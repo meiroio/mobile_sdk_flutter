@@ -161,10 +161,7 @@ class MeiroOsInfo {
 
   /// Converts to JSON.
   Map<String, Object?> toJson() {
-    return _withoutNulls(<String, Object?>{
-      'type': type,
-      'version': version,
-    });
+    return _withoutNulls(<String, Object?>{'type': type, 'version': version});
   }
 }
 
@@ -182,10 +179,7 @@ class MeiroDeviceInfo {
 
   /// Converts to JSON.
   Map<String, Object?> toJson() {
-    return <String, Object?>{
-      'manufacturer': manufacturer,
-      'model': model,
-    };
+    return <String, Object?>{'manufacturer': manufacturer, 'model': model};
   }
 }
 
@@ -193,7 +187,11 @@ class MeiroDeviceInfo {
 @internal
 class MeiroFirebaseInfo {
   /// Creates Firebase information.
-  const MeiroFirebaseInfo({required this.projectId, required this.token});
+  const MeiroFirebaseInfo({
+    required this.projectId,
+    required this.token,
+    this.isInstallationId = false,
+  });
 
   /// Firebase project id.
   final String? projectId;
@@ -201,11 +199,15 @@ class MeiroFirebaseInfo {
   /// Firebase registration token.
   final String? token;
 
+  /// Whether the token is a Firebase installation ID.
+  final bool isInstallationId;
+
   /// Converts to JSON.
   Map<String, Object?> toJson() {
     return _withoutNulls(<String, Object?>{
       'project_id': projectId,
       'registration_token': token,
+      'registration_type': isInstallationId && token != null ? 'fid' : null,
     });
   }
 }

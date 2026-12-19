@@ -737,6 +737,14 @@ class MeiroInAppMessaging {
     player.visible.value = true;
     _track(MeiroEventType.inAppStoryGroupOpen, player,
         {'group_id': data['groupId'], 'group_index': index});
+    try {
+      await player.controller!.runJavaScript('window.MeiroInApp.startStoryPlayer();');
+    } catch (_) {
+      if (_player == player) {
+        _removePlayer();
+        _diagnostic('Story player could not start');
+      }
+    }
   }
 
   void _removePlayer({String? reason}) {

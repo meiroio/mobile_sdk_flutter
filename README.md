@@ -275,9 +275,17 @@ print(profile.audiences);
 Profile API keys embedded in a mobile application can be extracted. Use a
 backend proxy when the returned profile data requires real authorization.
 
+## Startup consent and forwarding
+
+Set `initiallyEnabled: false` in MeiroConfiguration to start without sending events or forwarding them. Omit it to restore saved consent. All profiles share consent. Use `await MeiroSdk.setEnabled(true)` after consent.
+
+Configure `eventForwarding: MeiroEventForwarding(forward: (name, properties) { /* call another SDK */ })` for foreground events. The callback receives a copy of the event properties, once at enqueue time. Filter with `excludedEventTypes` and `excludedCustomEventNames`. Set `eventNamePrefix` or `customEventNameKey` to customize names.
+
 ## Offline Support
 
-Events are sent immediately. If sending fails, the serialized event payload is stored in a local SQLite queue for up to 24 hours. The SDK retries queued events on app start, foreground, and network connectivity changes.
+Foreground events enter the destination's SQLite queue before delivery. Transient failures retry after 30 seconds, doubling up to one hour. Retry deadlines survive restarts. Explicit performSync can bypass local backoff but always honors Retry-After. Only the original destination can drain a queue.
+
+On upgrade, unlabelled queues and identities stay untouched by default. To retain them, call `MeiroSdk.init(configuration: original, adoptLegacyStorage: true)` on the first launch with the verified original backend. A destination that already has separate storage cannot adopt the old queue. To switch to named profiles, pass `legacyProfile` to initProfiles with the original backend's profile ID. It inherits the identity and queue. A conflicting assignment is rejected.
 
 ## Advertising ID
 
@@ -319,3 +327,26 @@ flutter pub get
 flutter analyze
 flutter test
 ```
+
+## Backend profiles
+
+Use MeiroSdk.initProfiles with a map of profile IDs to MeiroConfiguration objects and an activeProfile ID. Await MeiroSdk.activateProfile to switch. Each profile has its own identity and offline queue. Pending events drain for both active and inactive profiles, only to the backend that created them. For an existing unlabelled single-backend queue, follow the explicit adoption instructions above before first initialization.
+
+For named profiles, include the owning profile ID as `meiro_profile` in the push data. Receipts and clicks use that profile’s saved identity and queue. Missing or unknown owners skip tracking. After success or permanent rejection, automatic submission stops for the same user, token and registration type. Call `MeiroSdk.retryPushRegistration()` to explicitly retry.
+
+If the app handles Firebase messages in a background isolate, pass the matching configuration and profileId to MeiroSdk.handleBackgroundMessage. Enable usesFirebaseInstallationId in the push configuration and call MeiroSdk.setFirebaseInstallationId when Firebase registers the app by installation ID, or use MeiroSdk.setFcmToken for a legacy FCM token. MeiroSdk.clearFcmToken clears the stored token and invalidates pending registrations. After resetting identity, supply the token or installation ID again to register the new identity.
+
+Event collection endpoints require HTTPS. Local loopback endpoints can use HTTP for testing.
+
+## Shared push tests
+
+Use the [shared acceptance checks](https://github.com/meiroio/mobile_sdk_android/blob/main/SHARED_RELEASE.md#acceptance-checks)
+for registration, token rotation, clearing, profile switching, identity reset and offline recovery.
+
+### Offline queue controls
+
+Use `MeiroSdk.retryPushRegistration()` to resend the active profile's saved token or Firebase installation ID when tracking is enabled.
+`MeiroSdk.getQueueStatus()` returns pending, rejected and expired counts for that profile.
+On sync, events older than 24 hours expire. The SDK keeps only the outcome of rejected and expired rows.
+`MeiroSdk.discardRetainedEvents()` removes these rows and returns their count. Pending events stay in the queue.
+Queued registrations, receipts and taps are skipped if their token or user is no longer current.
